@@ -1,0 +1,28 @@
+# Build Rust / Tauri
+target/
+src-tauri/target/
+src-tauri/gen/schemas/*.tmp
+
+# Fichiers temporaires et journaux
+*.log
+*.tmp
+*.bak
+*.swp
+Thumbs.db
+Desktop.ini
+.DS_Store
+
+# Secrets et configuration locale
+.env
+.env.*
+*.pem
+*.key
+*.pfx
+*.p12
+secrets.*
+credentials.*
+.cargo/credentials*
+
+# Éditeurs
+.vscode/
+.idea/

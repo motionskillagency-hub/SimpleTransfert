@@ -1,0 +1,270 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SimpleTransfert</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+
+  <!-- ===== Barre supérieure ===== -->
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark" data-icon="transfer"></span>
+      <span class="brand-name">SimpleTransfert</span>
+    </div>
+
+    <div class="topbar-right">
+      <div id="usb-status" class="status-pill status-off" role="status" aria-live="polite">
+        <span class="dot" aria-hidden="true"></span>
+        <span id="usb-text">Non connecté</span>
+      </div>
+      <button id="theme-btn" class="toggle-btn" type="button" aria-pressed="false">
+        <span id="theme-icon" class="toggle-icon" data-icon="moon"></span>
+        <span id="theme-label">Mode Nuit</span>
+      </button>
+      <button id="settings-btn" class="btn btn-icon-only" type="button" title="Paramètres" aria-label="Paramètres">
+        <span data-icon="gear"></span>
+      </button>
+    </div>
+  </header>
+
+  <div class="shell">
+
+    <!-- ===== Barre latérale : navigation ===== -->
+    <aside class="sidebar">
+      <nav class="nav" aria-label="Sections">
+        <button class="nav-item active" type="button" data-view="phone">
+          <span class="nav-icon" data-icon="phone"></span><span>Transferts</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-foot">
+        <button id="logs-btn" class="btn btn-ghost-block" type="button">
+          <span class="btn-icon" data-icon="logs"></span>Journal d’activité
+        </button>
+      </div>
+    </aside>
+
+    <!-- ===== Zone principale ===== -->
+    <main class="content">
+
+      <!-- Vue « Transferts » : deux panneaux côte à côte -->
+      <section class="view" data-view-panel="phone">
+        <div class="panels">
+
+          <!-- Panneau gauche : téléphone -->
+          <section class="panel" id="phone-panel" aria-labelledby="phone-title">
+            <header class="panel-head">
+              <span class="panel-icon" data-icon="phone"></span>
+              <div class="panel-title">
+                <h1 id="phone-title">Téléphone</h1>
+                <span id="phone-status" class="muted"></span>
+              </div>
+              <span id="phone-count" class="muted"></span>
+              <button id="phone-refresh" class="btn btn-icon-only" type="button" title="Actualiser" aria-label="Actualiser le téléphone">
+                <span data-icon="refresh"></span>
+              </button>
+            </header>
+
+            <div class="panel-tools phone-nav">
+              <button id="phone-back" class="btn btn-icon-only" type="button" title="Dossier précédent" aria-label="Dossier précédent" disabled>
+                <span data-icon="up"></span>
+              </button>
+              <nav id="phone-crumbs" class="crumbs" aria-label="Chemin dans le téléphone"></nav>
+            </div>
+
+            <div class="panel-tools">
+              <button id="phone-select-all" class="btn btn-secondary" type="button">Tout sélectionner</button>
+              <button id="phone-select-none" class="btn btn-secondary" type="button">Tout désélectionner</button>
+            </div>
+
+            <div id="phone-body" class="panel-body">
+              <div id="phone-empty" class="empty hidden"></div>
+              <div id="phone-grid" class="gallery"></div>
+            </div>
+
+            <footer class="panel-foot">
+              <span id="phone-sel-count" class="sel-count"></span>
+              <button id="cut-btn" class="btn btn-secondary" type="button" title="Couper (Ctrl+X)">Couper</button>
+              <button id="copy-btn" class="btn btn-secondary" type="button" title="Copier (Ctrl+C)">Copier</button>
+              <button id="phone-export" class="btn btn-primary" type="button" disabled>Copier vers la destination</button>
+              <button id="phone-delete" class="btn btn-danger" type="button" disabled>Supprimer du téléphone</button>
+            </footer>
+          </section>
+
+          <!-- Panneau droit : destination (PC, clé USB, disque ou SSD externe) -->
+          <section class="panel" id="dest-panel" aria-labelledby="dest-title">
+            <header class="panel-head">
+              <span class="panel-icon" data-icon="folder"></span>
+              <div class="panel-title">
+                <h1 id="dest-title">Destination</h1>
+                <span id="dest-path" class="muted path"></span>
+              </div>
+            </header>
+
+            <div class="panel-tools">
+              <select id="dest-drives" class="select" aria-label="Choisir un support"></select>
+              <button id="dest-up" class="btn btn-icon-only" type="button" title="Dossier parent" aria-label="Dossier parent">
+                <span data-icon="up"></span>
+              </button>
+              <button id="dest-home" class="btn btn-secondary" type="button">Dossier personnel</button>
+              <button id="dest-browse" class="btn btn-secondary" type="button">Parcourir…</button>
+              <button id="dest-new" class="btn btn-secondary" type="button">Nouveau dossier</button>
+              <button id="dest-open" class="btn btn-secondary" type="button" disabled title="Ouvrir le dossier dans l’Explorateur">Ouvrir le dossier</button>
+              <button id="dest-refresh" class="btn btn-icon-only" type="button" title="Actualiser" aria-label="Actualiser la destination">
+                <span data-icon="refresh"></span>
+              </button>
+            </div>
+
+            <div class="panel-body">
+              <p id="dest-empty" class="empty-text hidden"></p>
+              <ul id="dest-list" class="list"></ul>
+            </div>
+          </section>
+        </div>
+
+        <!-- Progression non bloquante -->
+        <div id="progress" class="progress hidden" role="status" aria-live="polite">
+          <span id="progress-label"></span>
+          <progress id="progress-bar" max="1" value="0"></progress>
+        </div>
+      </section>
+
+    </main>
+  </div>
+
+  <!-- ===== Journal d'activité ===== -->
+  <div id="logs-panel" class="overlay overlay-right hidden" role="dialog" aria-modal="true" aria-labelledby="logs-title">
+    <div class="overlay-backdrop"></div>
+    <section class="sheet">
+      <div class="sheet-head">
+        <h2 id="logs-title">Journal d’activité</h2>
+        <button id="logs-close" class="btn btn-ghost" type="button">Fermer</button>
+      </div>
+      <ol id="logs-list" class="logs-list"></ol>
+      <div class="sheet-foot">
+        <button id="logs-clear" class="btn btn-secondary" type="button">Vider le journal</button>
+      </div>
+    </section>
+  </div>
+
+  <!-- ===== Paramètres (sous-onglets) ===== -->
+  <div id="settings" class="overlay hidden" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+    <div class="overlay-backdrop"></div>
+    <section class="settings-sheet">
+      <div class="sheet-head">
+        <h2 id="settings-title">Paramètres</h2>
+        <button id="settings-close" class="btn btn-ghost" type="button" aria-label="Fermer les paramètres">
+          <span class="btn-icon" data-icon="close"></span>
+        </button>
+      </div>
+      <div class="settings-body">
+        <nav class="settings-tabs" role="tablist" aria-label="Rubriques des paramètres">
+          <button class="settings-tab active" type="button" role="tab" data-tab="prefs" aria-selected="true">Préférences</button>
+          <button class="settings-tab" type="button" role="tab" data-tab="privacy" aria-selected="false">Confidentialité</button>
+          <button class="settings-tab" type="button" role="tab" data-tab="about" aria-selected="false">À propos &amp; Contact</button>
+          <button class="settings-tab" type="button" role="tab" data-tab="legal" aria-selected="false">Mentions légales &amp; Licence</button>
+        </nav>
+
+        <div class="settings-pages">
+          <section class="settings-page" data-page="prefs">
+            <div class="settings-card">
+              <h3>Apparence</h3>
+              <p class="muted">Le thème Jour ou Nuit se change aussi avec le bouton en haut à droite.</p>
+              <button id="settings-theme" class="btn btn-secondary" type="button">Changer de thème</button>
+            </div>
+            <div class="settings-card">
+              <h3>Journal technique</h3>
+              <p class="muted">Le journal d’activité détaille chaque opération.</p>
+              <button id="settings-logs" class="btn btn-secondary" type="button">Ouvrir le journal</button>
+            </div>
+          </section>
+
+          <section class="settings-page hidden" data-page="privacy">
+            <div class="settings-card">
+              <h3>Traitement 100 % local</h3>
+              <p>Les fichiers de votre téléphone et de votre ordinateur ne transitent par aucun serveur externe. Ils ne sont ni lus ni collectés par l’éditeur, et restent uniquement sur vos appareils.</p>
+            </div>
+            <div class="settings-card">
+              <h3>Aucune télémétrie</h3>
+              <p>Aucun cookie, traceur ni outil d’analyse n’est intégré à SimpleTransfert.</p>
+            </div>
+            <div class="settings-card">
+              <h3>Vérification des mises à jour</h3>
+              <p>Au démarrage, l’application interroge l’API GitHub Releases pour savoir si une nouvelle version existe (connexion HTTPS standard vers les serveurs de GitHub).</p>
+            </div>
+          </section>
+
+          <section class="settings-page hidden" data-page="about">
+            <div class="settings-card">
+              <h3>SimpleTransfert</h3>
+              <p>Version installée : <strong>v0.1.0</strong></p>
+            </div>
+            <div class="settings-card">
+              <h3>Contact</h3>
+              <p><a href="mailto:motionskillagency@gmail.com">motionskillagency@gmail.com</a></p>
+            </div>
+            <div class="settings-card">
+              <h3>Code source</h3>
+              <p><a href="https://github.com/motionskillagency-hub/SimpleTransfert" target="_blank" rel="noopener">github.com/motionskillagency-hub/SimpleTransfert</a></p>
+            </div>
+          </section>
+
+          <section class="settings-page hidden" data-page="legal">
+            <div class="settings-card">
+              <h3>Non-responsabilité</h3>
+              <p>Le logiciel est fourni « en l’état » (<em>as is</em>), sans garantie d’aucune sorte. Vous restez responsable de vos sauvegardes avant toute manipulation de fichiers, même si l’application ne supprime aucun fichier sur le téléphone.</p>
+            </div>
+            <div class="settings-card">
+              <h3>Licence</h3>
+              <p>SimpleTransfert est distribué sous <strong>GNU General Public License v3.0 (GPL-3.0)</strong>. Toute modification redistribuée doit rester sous GPL-3.0 et rester open-source.</p>
+              <p><a href="https://www.gnu.org/licenses/gpl-3.0.html" target="_blank" rel="noopener">Lire le texte de la licence</a></p>
+            </div>
+            <div class="settings-card">
+              <h3>Crédits open-source</h3>
+              <p>Rust, Tauri (et ses plugins), icônes du projet.</p>
+            </div>
+          </section>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <!-- ===== Aperçu grand format ===== -->
+  <div id="preview" class="overlay hidden" role="dialog" aria-modal="true" aria-labelledby="preview-name">
+    <div class="overlay-backdrop"></div>
+    <section class="preview-sheet">
+      <div class="sheet-head">
+        <h2 id="preview-name" class="preview-title"></h2>
+        <button id="preview-close" class="btn btn-ghost" type="button" aria-label="Fermer l’aperçu">
+          <span class="btn-icon" data-icon="close"></span>
+        </button>
+      </div>
+      <div id="preview-media" class="preview-media"></div>
+    </section>
+  </div>
+
+  <!-- ===== Confirmation avant action destructrice ===== -->
+  <div id="confirm" class="overlay hidden" role="alertdialog" aria-modal="true" aria-labelledby="confirm-text">
+    <div class="overlay-backdrop"></div>
+    <section class="confirm-sheet">
+      <p id="confirm-text" class="confirm-text"></p>
+      <div class="confirm-actions">
+        <button id="confirm-cancel" class="btn btn-secondary" type="button">Annuler</button>
+        <button id="confirm-ok" class="btn btn-danger" type="button">Confirmer</button>
+      </div>
+    </section>
+  </div>
+
+  <!-- ===== Menu contextuel (clic droit) ===== -->
+  <div id="ctx-menu" class="ctx-menu hidden" role="menu">
+    <button id="ctx-copy-dest" class="ctx-item" type="button" role="menuitem">Copier vers la destination</button>
+  </div>
+
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>

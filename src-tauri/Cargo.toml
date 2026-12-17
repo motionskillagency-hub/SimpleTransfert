@@ -1,0 +1,33 @@
+[package]
+name = "simple-transfert"
+version = "0.1.0"
+description = "SimpleTransfert : transfert de fichiers simple entre téléphone et ordinateur"
+authors = ["SimpleTransfert"]
+edition = "2021"
+rust-version = "1.77.2"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["protocol-asset"] }
+tauri-plugin-dialog = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+qrcode = "0.14"
+
+# Accès natif aux téléphones (WPD) : même version de la crate `windows` que celle résolue par Tauri (0.62.x).
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+    "Win32_Devices_PortableDevices",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Variant",
+] }
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"
+panic = "abort"
+strip = true
