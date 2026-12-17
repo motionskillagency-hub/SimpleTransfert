@@ -1,6 +1,6 @@
 [package]
 name = "simple-transfert"
-version = "0.1.0"
+version = "0.1.1"
 description = "SimpleTransfert : transfert de fichiers simple entre téléphone et ordinateur"
 authors = ["SimpleTransfert"]
 edition = "2021"
