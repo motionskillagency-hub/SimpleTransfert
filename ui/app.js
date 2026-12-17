@@ -5,6 +5,7 @@ import {
 } from './phone.js';
 import { initLocal, currentDestination } from './local.js';
 import { copySelection, cutSelection, pasteToDest } from './transfer.js';
+import { checkUpdateAtStartup } from './update.js';
 
 // ---------- Thème Jour / Nuit (mémorisé) ----------
 function applyTheme(dark) {
@@ -188,4 +189,5 @@ window.addEventListener('DOMContentLoaded', () => {
   $('preview').querySelector('.overlay-backdrop').addEventListener('click', closePreview);
   clearSelection(true);
   log('SimpleTransfert prêt.');
+  checkUpdateAtStartup();
 });

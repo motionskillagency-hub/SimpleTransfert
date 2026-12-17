@@ -18,6 +18,7 @@ let thumbActive = 0;
 let loadGen = 0;                 // incrémenté à chaque navigation ou débranchement
 let usbBusy = false;
 let observer = null;
+let sortMode = 'default';        // mode de tri courant (menu « Trier »)
 let lastClickId = null;          // pour distinguer simple clic et double-clic
 let lastClickAt = 0;
 
@@ -37,6 +38,10 @@ export function initPhone() {
   });
   $('phone-select-all').addEventListener('click', () => setSelection(visibleIds(), true));
   $('phone-select-none').addEventListener('click', clearSelection);
+  $('phone-sort').addEventListener('change', (e) => {
+    sortMode = e.target.value;
+    applySort();
+  });
   observer = new IntersectionObserver(onIntersect, { root: $('phone-body'), rootMargin: '200px' });
   initLasso();
   initContextMenu();
@@ -170,6 +175,7 @@ function renderBreadcrumb() {
 }
 
 function resetView() {
+  originalOrder = new Map();
   state.phone.items = [];
   state.phone.selected.clear();
   tiles.clear();
@@ -210,7 +216,48 @@ function addPhoneItem(item) {
   $('phone-grid').append(tile);
   if (!item.is_dir && item.mime.startsWith('image/')) observer.observe(tile);
   $('phone-empty').classList.add('hidden');
+  applySort();
   updateCount();
+}
+
+// ---------- Tri du dossier courant (ordre d'origine conservé pour « Par défaut ») ----------
+let originalOrder = new Map();   // id -> rang d'arrivée dans le dossier
+
+function applySort() {
+  const items = state.phone.items;
+  for (const item of items) {
+    if (!originalOrder.has(item.id)) originalOrder.set(item.id, originalOrder.size);
+  }
+  const byName = (a, b) => a.name.localeCompare(b.name, 'fr', { numeric: true, sensitivity: 'base' });
+  const extOf = (n) => (n.includes('.') ? n.split('.').pop().toLowerCase() : '');
+  // Date absente : repli sur l'ordre d'origine, les éléments sans date sont placés en fin de liste.
+  const timeOf = (a) => (a.modified ? Date.parse(a.modified) || 0 : null);
+  const cmp = {
+    default: (a, b) => originalOrder.get(a.id) - originalOrder.get(b.id),
+    'name-asc': byName,
+    'name-desc': (a, b) => byName(b, a),
+    'date-desc': (a, b) => dateCmp(a, b, -1),
+    'date-asc': (a, b) => dateCmp(a, b, 1),
+    type: (a, b) => extOf(a.name).localeCompare(extOf(b.name)) || byName(a, b),
+    size: (a, b) => (a.size || 0) - (b.size || 0) || byName(a, b),
+  }[sortMode] || ((a, b) => originalOrder.get(a.id) - originalOrder.get(b.id));
+
+  function dateCmp(a, b, dir) {
+    const ta = timeOf(a);
+    const tb = timeOf(b);
+    if (ta === null && tb === null) return originalOrder.get(a.id) - originalOrder.get(b.id);
+    if (ta === null) return 1;
+    if (tb === null) return -1;
+    return (ta - tb) * dir || byName(a, b);
+  }
+
+  // Les dossiers restent en tête, puis les fichiers, chacun trié selon le mode choisi.
+  const sorted = [...items].sort((a, b) => (b.is_dir - a.is_dir) || cmp(a, b));
+  const grid = $('phone-grid');
+  for (const item of sorted) {
+    const tile = tiles.get(item.id);
+    if (tile) grid.append(tile);
+  }
 }
 
 function makeTile(item) {

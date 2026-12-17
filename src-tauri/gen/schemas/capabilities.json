@@ -1,1 +1,1 @@
-{"default":{"identifier":"default","description":"Permissions de la fenêtre principale (fichiers, dossiers, glisser-déposer)","local":true,"windows":["main"],"permissions":["core:default","dialog:default"]}}
+{"default":{"identifier":"default","description":"Permissions de la fenêtre principale (fichiers, dossiers, glisser-déposer)","local":true,"windows":["main"],"permissions":["core:default","dialog:default","updater:default","process:default"]}}

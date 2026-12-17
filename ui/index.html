@@ -78,6 +78,18 @@
             <div class="panel-tools">
               <button id="phone-select-all" class="btn btn-secondary" type="button">Tout sélectionner</button>
               <button id="phone-select-none" class="btn btn-secondary" type="button">Tout désélectionner</button>
+              <label class="sort-box">
+                <span class="muted">Trier</span>
+                <select id="phone-sort" class="select" aria-label="Trier le dossier">
+                  <option value="default">Par défaut</option>
+                  <option value="name-asc">Nom (A → Z)</option>
+                  <option value="name-desc">Nom (Z → A)</option>
+                  <option value="date-desc">Plus récents</option>
+                  <option value="date-asc">Plus anciens</option>
+                  <option value="type">Type</option>
+                  <option value="size">Taille</option>
+                </select>
+              </label>
             </div>
 
             <div id="phone-body" class="panel-body">
@@ -261,6 +273,24 @@
   <!-- ===== Menu contextuel (clic droit) ===== -->
   <div id="ctx-menu" class="ctx-menu hidden" role="menu">
     <button id="ctx-copy-dest" class="ctx-item" type="button" role="menuitem">Copier vers la destination</button>
+  </div>
+
+  <!-- ===== Mise à jour disponible (bloque l'application tant qu'un choix n'est pas fait) ===== -->
+  <div id="update" class="overlay hidden" role="alertdialog" aria-modal="true" aria-labelledby="update-title">
+    <div class="overlay-backdrop"></div>
+    <section class="confirm-sheet">
+      <h2 id="update-title" class="confirm-text">Une mise à jour est disponible</h2>
+      <p id="update-text" class="update-text"></p>
+      <div class="update-progress hidden" id="update-progress">
+        <div class="update-bar"><div id="update-bar-fill" class="update-bar-fill"></div></div>
+        <p id="update-bar-label" class="update-text"></p>
+      </div>
+      <div class="confirm-actions" id="update-actions">
+        <button id="update-later" class="btn btn-secondary" type="button">Plus tard</button>
+        <button id="update-no" class="btn btn-secondary" type="button">Non</button>
+        <button id="update-yes" class="btn btn-primary" type="button">Oui</button>
+      </div>
+    </section>
   </div>
 
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>

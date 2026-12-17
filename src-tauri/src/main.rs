@@ -235,9 +235,63 @@ fn open_in_explorer(path: String) -> Result<(), String> {
         .map_err(|e| format!("ouverture impossible : {e}"))
 }
 
+/// Infos d'une mise à jour disponible, renvoyées à l'interface.
+#[derive(Serialize)]
+struct UpdateInfo {
+    version: String,
+    current: String,
+    notes: String,
+}
+
+/// Vérifie sur GitHub Releases si une version plus récente existe. Ne télécharge rien.
+#[tauri::command]
+async fn check_update(app: tauri::AppHandle) -> Result<Option<UpdateInfo>, String> {
+    use tauri_plugin_updater::UpdaterExt;
+    let updater = app.updater().map_err(|e| format!("mise à jour indisponible : {e}"))?;
+    match updater.check().await {
+        Ok(Some(update)) => Ok(Some(UpdateInfo {
+            version: update.version.clone(),
+            current: update.current_version.clone(),
+            notes: update.body.clone().unwrap_or_default(),
+        })),
+        Ok(None) => Ok(None),
+        Err(e) => Err(format!("vérification impossible : {e}")),
+    }
+}
+
+/// Télécharge et installe la mise à jour, émet la progression, puis redémarre l'application.
+#[tauri::command]
+async fn install_update(app: tauri::AppHandle) -> Result<(), String> {
+    use tauri::Emitter;
+    use tauri_plugin_updater::UpdaterExt;
+    let updater = app.updater().map_err(|e| format!("mise à jour indisponible : {e}"))?;
+    let update = updater
+        .check()
+        .await
+        .map_err(|e| format!("vérification impossible : {e}"))?
+        .ok_or_else(|| "aucune mise à jour à installer".to_string())?;
+    let mut downloaded: u64 = 0;
+    let progress_app = app.clone();
+    update
+        .download_and_install(
+            move |chunk, total| {
+                downloaded += chunk as u64;
+                let percent = total.map(|t| (downloaded * 100 / t.max(1)) as u32);
+                let _ = progress_app.emit("update-progress", percent);
+            },
+            || {},
+        )
+        .await
+        .map_err(|e| format!("installation impossible : {e}"))?;
+    let _ = app.emit("update-progress", Some(100u32));
+    app.restart();
+}
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
         .invoke_handler(tauri::generate_handler![
             home_dir,
             get_local_ip,
@@ -251,7 +305,9 @@ fn main() {
             wpd::wpd_list,
             wpd::phone_thumb,
             wpd::phone_export,
-            wpd::phone_delete
+            wpd::phone_delete,
+            check_update,
+            install_update
         ])
         .run(tauri::generate_context!())
         .expect("erreur au lancement de SimpleTransfert");
