@@ -6,6 +6,7 @@ use std::fs;
 use std::net::UdpSocket;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
+mod history;
 mod wpd;
 
 /// Un élément d'un dossier, tel qu'affiché par l'explorateur.
@@ -288,6 +289,8 @@ async fn install_update(app: tauri::AppHandle) -> Result<(), String> {
 }
 
 fn main() {
+    // Purge les copies vidéo restées d'un arrêt précédent avant toute lecture.
+    wpd::purge_preview_dir();
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -306,9 +309,20 @@ fn main() {
             wpd::phone_thumb,
             wpd::phone_export,
             wpd::phone_delete,
+            wpd::preview_video_prepare,
+            wpd::preview_video_release,
             check_update,
-            install_update
+            install_update,
+            history::history_add,
+            history::history_check,
+            history::dest_check
         ])
-        .run(tauri::generate_context!())
-        .expect("erreur au lancement de SimpleTransfert");
+        .build(tauri::generate_context!())
+        .expect("erreur au lancement de SimpleTransfert")
+        .run(|_app, event| {
+            // Fermeture de l'application : supprime toute copie vidéo restante.
+            if let tauri::RunEvent::Exit = event {
+                wpd::purge_preview_dir();
+            }
+        });
 }

@@ -72,6 +72,7 @@ const SVG = {
   video: '<rect x="3" y="6" width="13" height="12" rx="2"/><path d="m16 10 5-3v10l-5-3"/>',
   eye: '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
   check: '<path d="m5 12 5 5 9-10"/>',
+  memory: '<rect x="3" y="7" width="18" height="11" rx="2"/><path d="M7 7V4M11 7V4M15 7V4M19 7V4"/><path d="M7 14h10"/>',
   copy: '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/>',
   move: '<path d="M5 12h14"/><path d="m13 6 6 6-6 6"/>',
   trash: '<path d="M4 7h16"/><path d="M10 11v6M14 11v6"/><path d="M6 7l1 13h10l1-13"/><path d="M9 7V4h6v3"/>',
@@ -132,6 +133,39 @@ export function humanSize(bytes) {
 
 export function formatDate(seconds) {
   return new Date(seconds * 1000).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' });
+}
+
+// ---------- Choix à trois réponses (ex. doublons : ignorer, copier quand même, annuler) ----------
+// Renvoie 'first', 'second' ou null (annulé). Réutilise la fenêtre de confirmation.
+export function askChoice(text, firstLabel, secondLabel) {
+  return new Promise((resolve) => {
+    const box = $('confirm');
+    const first = $('confirm-ok');
+    const second = $('confirm-second');
+    const cancel = $('confirm-cancel');
+    const backdrop = box.querySelector('.overlay-backdrop');
+    $('confirm-text').textContent = text;
+    first.textContent = firstLabel;
+    first.className = 'btn btn-primary';
+    second.textContent = secondLabel;
+    second.className = 'btn btn-secondary';
+    second.classList.remove('hidden');
+    box.classList.remove('hidden');
+    const finish = (value) => {
+      box.classList.add('hidden');
+      second.classList.add('hidden');
+      first.onclick = null;
+      second.onclick = null;
+      cancel.onclick = null;
+      backdrop.onclick = null;
+      resolve(value);
+    };
+    first.onclick = () => finish('first');
+    second.onclick = () => finish('second');
+    cancel.onclick = () => finish(null);
+    backdrop.onclick = () => finish(null);
+    first.focus();
+  });
 }
 
 // ---------- Confirmation avant une action destructrice ----------

@@ -1,7 +1,8 @@
 // Transferts : copie, couper/déplacer, coller, suppression sur le téléphone, avec progression.
 // Contrat : phone_export(device_id, item_id, dest_dir) -> ok | err ; phone_delete(device_id, item_id) -> ok | err.
-import { state, emit, on, invoke, log, errText, progress, toast, askConfirm } from './core.js';
-import { itemFor, removeItems } from './phone.js';
+import { state, emit, on, invoke, log, errText, progress, toast, askConfirm, askChoice } from './core.js';
+import { itemFor, removeItems, refreshMark } from './phone.js';
+import { checkItems, isMarked, markTransferred } from './marks.js';
 
 let busy = false;
 
@@ -25,26 +26,60 @@ export async function transferToDest(ids) {
   return copyPhoneItems(ids, false);
 }
 
+// Éléments déjà transférés ou déjà présents : demande ce qu'il faut faire avant la copie.
+// Renvoie la liste à copier, ou null si l'utilisateur annule.
+async function skipDuplicates(ids) {
+  const duplicates = ids.filter((id) => isMarked(id));
+  if (!duplicates.length) return ids;
+  const fresh = ids.filter((id) => !isMarked(id));
+  const count = duplicates.length;
+  const text = `${count} fichier(s) sur ${ids.length} sont déjà transférés ou présents dans la destination.`;
+  if (!fresh.length) {
+    const copyAnyway = await askChoice(`${text} Il n’y a aucun nouveau fichier à copier.`, 'Copier quand même', 'Annuler');
+    return copyAnyway === 'first' ? ids : null;
+  }
+  const choice = await askChoice(`${text} Voulez-vous ignorer ces doublons ?`, `Ignorer les doublons (${fresh.length} à copier)`, 'Tout copier');
+  if (choice === 'first') return fresh;
+  if (choice === 'second') return ids;
+  return null;
+}
+
 // Copie élément par élément : la destination se met à jour à chaque fichier arrivé.
-async function copyPhoneItems(ids, moveAfter) {
+async function copyPhoneItems(requested, moveAfter) {
   if (busy) {
     toast('Un transfert est déjà en cours.');
     return false;
   }
+  const ids = await skipDuplicates(requested);
+  if (!ids) return false;
+  if (!ids.length) return true;
   busy = true;
   emit('busy', true);
   const total = ids.length;
   const copied = [];
+  const historyEntries = [];
   let failed = 0;
   try {
     for (let i = 0; i < total; i++) {
       const id = ids[i];
       const name = nameOf(id);
+      const item = itemFor(id);
       progress(`Copie ${i + 1} / ${total} : ${name}`, i, total);
       try {
         // phone_export renvoie « ok » ; une erreur remonte comme exception.
         await invoke('phone_export', { deviceId: state.phone.device, itemId: id, destDir: state.dest });
         copied.push(id);
+        if (item && !item.is_dir) {
+          historyEntries.push({
+            name: item.name,
+            size: item.size || 0,
+            date: typeof item.date === 'number' ? item.date : null,
+            dest: state.dest,
+            at: Date.now(),
+          });
+          markTransferred(id);
+          refreshMark(item);
+        }
         log(`Copié : ${name}`, 'ok');
       } catch (e) {
         failed++;
@@ -53,6 +88,7 @@ async function copyPhoneItems(ids, moveAfter) {
       emit('dest-refresh');
     }
     progress(null);
+    await recordHistory(historyEntries);
 
     if (moveAfter && copied.length) {
       const removed = await deletePhoneItems(copied, false);
@@ -67,6 +103,16 @@ async function copyPhoneItems(ids, moveAfter) {
     emit('busy', false);
   }
   return true;
+}
+
+// Enregistre les transferts réussis dans l'historique local (un seul appel par lot).
+async function recordHistory(entries) {
+  if (!entries.length) return;
+  try {
+    await invoke('history_add', { entries });
+  } catch (e) {
+    log(`Historique non enregistré : ${errText(e)}`, 'error');
+  }
 }
 
 // ---------- Presse-papiers : copier, couper, coller ----------

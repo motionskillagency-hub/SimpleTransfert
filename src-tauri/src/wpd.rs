@@ -20,6 +20,9 @@ pub struct WpdItem {
     pub is_dir: bool,
     pub size: u64,
     pub mime: String,
+    /// Date normalisée en millisecondes epoch : prise de vue, sinon création, sinon modification.
+    /// null si aucune date n'est lisible sur l'appareil.
+    pub date: Option<i64>,
 }
 
 /// Au-delà de cette taille, aucun aperçu n'est généré (l'interface affiche une icône).
@@ -64,7 +67,49 @@ pub async fn wpd_list(device_id: String, parent_id: String) -> Result<Vec<WpdIte
 /// Renvoie le contenu d'une image en base64, ou null pour les vidéos, dossiers et fichiers trop lourds.
 #[tauri::command]
 pub async fn phone_thumb(device_id: String, item_id: String) -> Result<Option<String>, String> {
-    run(move || imp::thumb(&device_id, &item_id)).await
+    // Pas de journal par appel : les échecs d'aperçu sont regroupés dans imp::thumb.
+    tauri::async_runtime::spawn_blocking(move || imp::thumb(&device_id, &item_id))
+        .await
+        .map_err(|e| format!("opération interrompue : {e}"))?
+}
+
+/// Dossier temporaire dédié aux copies de lecture (vidéos). Vidé au démarrage et à la fermeture.
+pub fn preview_dir() -> std::path::PathBuf {
+    std::env::temp_dir().join("simple-transfert-preview")
+}
+
+/// Purge le dossier temporaire d'aperçu vidéo. Sans effet si absent. Ne bloque jamais l'application.
+pub fn purge_preview_dir() {
+    let dir = preview_dir();
+    if dir.exists() {
+        if let Err(e) = std::fs::remove_dir_all(&dir) {
+            log(&format!("nettoyage du dossier temporaire impossible : {e}"));
+        }
+    }
+}
+
+/// preview_video_prepare(device_id, item_id) -> chemin_local
+/// Copie temporaire d'une vidéo du téléphone pour la lecture. Le fichier est supprimé par
+/// preview_video_release (fermeture de l'aperçu) ou par la purge au démarrage / à la fermeture.
+#[tauri::command]
+pub async fn preview_video_prepare(device_id: String, item_id: String) -> Result<String, String> {
+    run(move || imp::preview_video(&device_id, &item_id)).await
+}
+
+/// preview_video_release(path) -> ok | err
+/// Supprime la copie temporaire. Seuls les fichiers du dossier d'aperçu sont supprimés.
+#[tauri::command]
+pub async fn preview_video_release(path: String) -> Result<String, String> {
+    let dir = preview_dir();
+    let target = std::path::PathBuf::from(&path);
+    if !target.starts_with(&dir) {
+        return Err("chemin refusé : hors du dossier d'aperçu".to_string());
+    }
+    match std::fs::remove_file(&target) {
+        Ok(()) => Ok("ok".to_string()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok("ok".to_string()),
+        Err(e) => Err(format!("suppression impossible : {e}")),
+    }
 }
 
 /// phone_export(device_id, item_id, dest_dir) -> ok | err
@@ -150,6 +195,9 @@ mod imp {
     pub fn delete(_device_id: &str, _item_id: &str) -> Result<String, String> {
         Err(MESSAGE.to_string())
     }
+    pub fn preview_video(_device_id: &str, _item_id: &str) -> Result<String, String> {
+        Err(MESSAGE.to_string())
+    }
 }
 
 #[cfg(windows)]
@@ -160,8 +208,10 @@ mod imp {
     use std::io::Write;
     use std::path::{Path, PathBuf};
     use windows::core::{GUID, PCWSTR, PWSTR};
+    use windows::Win32::Foundation::PROPERTYKEY;
     use windows::Win32::Devices::PortableDevices::*;
     use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
+    use windows::Win32::System::Variant::VT_DATE;
     use windows::Win32::System::Com::*;
 
     /// Initialise COM pour le thread courant ; libéré automatiquement à la fin de l'opération.
@@ -195,6 +245,39 @@ mod imp {
         let text = unsafe { p.to_string() }.unwrap_or_default();
         unsafe { CoTaskMemFree(Some(p.0 as *const c_void)) };
         text
+    }
+
+    /// Vrai si l'erreur signale une ressource occupée (0x800700AA, ERROR_BUSY).
+    fn is_busy(message: &str) -> bool {
+        message.contains("0x800700AA")
+    }
+
+    /// Relance une opération tant qu'elle échoue avec « ressource occupée » (2 tentatives espacées).
+    fn retry_busy<T>(mut job: impl FnMut() -> Result<T, String>) -> Result<T, String> {
+        let mut attempt = 0u64;
+        loop {
+            match job() {
+                Err(e) if attempt < 2 && is_busy(&e) => {
+                    attempt += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(60 * attempt));
+                }
+                other => return other,
+            }
+        }
+    }
+
+    /// Convertit une date VT_DATE (jours depuis le 30/12/1899) en millisecondes epoch.
+    fn date_prop(values: &IPortableDeviceValues, key: &PROPERTYKEY) -> Option<i64> {
+        let pv: PROPVARIANT = unsafe { values.GetValue(key) }.ok()?;
+        let vt = unsafe { pv.Anonymous.Anonymous.vt };
+        if vt != VT_DATE {
+            return None;
+        }
+        let ole = unsafe { pv.Anonymous.Anonymous.Anonymous.date };
+        if !ole.is_finite() || ole <= 0.0 {
+            return None;
+        }
+        Some(((ole - 25569.0) * 86_400_000.0) as i64)
     }
 
     fn manager() -> Result<IPortableDeviceManager, String> {
@@ -258,7 +341,7 @@ mod imp {
         Ok(device)
     }
 
-    /// Propriétés d'un élément (nom, type, taille).
+    /// Propriétés d'un élément (nom, type, taille, date).
     fn props(device: &IPortableDevice, item_id: &str) -> Result<WpdItem, String> {
         let content = unsafe { device.Content() }.map_err(|e| format!("contenu inaccessible : {e}"))?;
         let properties = unsafe { content.Properties() }.map_err(|e| format!("propriétés inaccessibles : {e}"))?;
@@ -273,19 +356,33 @@ mod imp {
         // ont le type FUNCTIONAL_OBJECT : ils se parcourent comme des dossiers.
         let is_dir = content_type == WPD_CONTENT_TYPE_FOLDER || content_type == WPD_CONTENT_TYPE_FUNCTIONAL_OBJECT;
         let size = unsafe { values.GetUnsignedLargeIntegerValue(&WPD_OBJECT_SIZE) }.unwrap_or(0);
+        let date = date_prop(&values, &WPD_OBJECT_DATE_AUTHORED)
+            .or_else(|| date_prop(&values, &WPD_OBJECT_DATE_CREATED))
+            .or_else(|| date_prop(&values, &WPD_OBJECT_DATE_MODIFIED));
         Ok(WpdItem {
             id: item_id.to_string(),
             mime: mime_for(&name, is_dir),
             name,
             is_dir,
             size,
+            date,
         })
     }
 
-    /// Lit le flux d'un fichier du téléphone par morceaux et transmet chaque morceau à `sink`.
+    /// Lit le flux par défaut (fichier complet) d'un élément, par morceaux.
     fn read_object(
         device: &IPortableDevice,
         item_id: &str,
+        sink: impl FnMut(&[u8]) -> Result<(), String>,
+    ) -> Result<(), String> {
+        read_resource(device, item_id, &WPD_RESOURCE_DEFAULT, sink)
+    }
+
+    /// Lit une ressource donnée d'un élément (fichier complet ou miniature), par morceaux.
+    fn read_resource(
+        device: &IPortableDevice,
+        item_id: &str,
+        key: &PROPERTYKEY,
         mut sink: impl FnMut(&[u8]) -> Result<(), String>,
     ) -> Result<(), String> {
         let content = unsafe { device.Content() }.map_err(|e| format!("contenu inaccessible : {e}"))?;
@@ -293,7 +390,7 @@ mod imp {
         let id = wide(item_id);
         let mut optimal = 0u32;
         let mut opened: Option<IStream> = None;
-        unsafe { resources.GetStream(PCWSTR(id.as_ptr()), &WPD_RESOURCE_DEFAULT, 0, &mut optimal, &mut opened) }
+        unsafe { resources.GetStream(PCWSTR(id.as_ptr()), key, 0, &mut optimal, &mut opened) }
             .map_err(|e| format!("lecture du fichier impossible : {e}"))?;
         let stream = opened.ok_or_else(|| "flux du fichier indisponible".to_string())?;
         let mut chunk = vec![0u8; 256 * 1024];
@@ -444,20 +541,126 @@ mod imp {
         Ok(items)
     }
 
+    /// Aperçu d'une image.
+    /// - Cache disque dans %TEMP%\simple-transfert-thumbs, clé = appareil + id + taille + date.
+    /// - Mémoire de session : un élément en échec n'est plus retenté (icône de repli).
+    /// - Réessai court sur « ressource occupée » (0x800700AA).
     pub fn thumb(device_id: &str, item_id: &str) -> Result<Option<String>, String> {
+        if let Some(reason) = failed_reason(device_id, item_id) {
+            return Err(reason);
+        }
+        match retry_busy(|| thumb_once(device_id, item_id)) {
+            Ok(value) => Ok(value),
+            Err(e) => {
+                remember_failure(device_id, item_id, &e);
+                Err(e)
+            }
+        }
+    }
+
+    fn thumb_once(device_id: &str, item_id: &str) -> Result<Option<String>, String> {
         let _com = Com::start()?;
         let device = open(device_id)?;
         let item = props(&device, item_id)?;
-        if item.is_dir || !item.mime.starts_with("image/") || item.size > THUMB_MAX_BYTES {
+        if item.is_dir {
             return Ok(None);
         }
-        let mut bytes: Vec<u8> = Vec::with_capacity(item.size as usize);
-        read_object(&device, item_id, |chunk| {
-            bytes.extend_from_slice(chunk);
-            Ok(())
-        })?;
-        log(&format!("aperçu de « {} » ({} octets)", item.name, bytes.len()));
-        Ok(Some(base64_encode(&bytes)))
+        let video = item.mime.starts_with("video/");
+        if !video && (!item.mime.starts_with("image/") || item.size > THUMB_MAX_BYTES) {
+            return Ok(None);
+        }
+        let key = cache_key(device_id, &item);
+        if let Some(cached) = cache_read(&key) {
+            return Ok(Some(cached));
+        }
+        let mut bytes: Vec<u8> = Vec::new();
+        if video {
+            // Miniature fournie par le téléphone (WPD_RESOURCE_THUMBNAIL) : le fichier vidéo
+            // complet n'est jamais copié. Pas de miniature disponible : repli côté interface.
+            read_resource(&device, item_id, &WPD_RESOURCE_THUMBNAIL, |chunk| {
+                if bytes.len() < THUMB_MAX_BYTES as usize {
+                    bytes.extend_from_slice(chunk);
+                }
+                Ok(())
+            })?;
+            if bytes.is_empty() {
+                return Ok(None);
+            }
+        } else {
+            bytes.reserve(item.size as usize);
+            read_object(&device, item_id, |chunk| {
+                bytes.extend_from_slice(chunk);
+                Ok(())
+            })?;
+        }
+        let encoded = base64_encode(&bytes);
+        cache_write(&key, &encoded);
+        Ok(Some(encoded))
+    }
+
+    // ---------- Cache disque des aperçus ----------
+
+    fn cache_dir() -> PathBuf {
+        std::env::temp_dir().join("simple-transfert-thumbs")
+    }
+
+    /// Clé stable et unique : identifiant d'appareil, identifiant WPD, taille et date de l'élément.
+    /// Si le fichier change sur le téléphone (taille ou date), la clé change aussi.
+    fn cache_key(device_id: &str, item: &WpdItem) -> String {
+        let raw = format!("{device_id}|{}|{}|{}", item.id, item.size, item.date.unwrap_or(0));
+        // Hachage FNV-1a 64 bits : suffisant pour un nom de fichier de cache.
+        let mut hash: u64 = 0xcbf29ce484222325;
+        for b in raw.bytes() {
+            hash ^= b as u64;
+            hash = hash.wrapping_mul(0x100000001b3);
+        }
+        format!("{hash:016x}.b64")
+    }
+
+    fn cache_read(key: &str) -> Option<String> {
+        std::fs::read_to_string(cache_dir().join(key)).ok()
+    }
+
+    fn cache_write(key: &str, encoded: &str) {
+        let dir = cache_dir();
+        if std::fs::create_dir_all(&dir).is_ok() {
+            if let Err(e) = std::fs::write(dir.join(key), encoded) {
+                log(&format!("cache d'aperçu non écrit : {e}"));
+            }
+        }
+    }
+
+    // ---------- Mémoire de session des échecs d'aperçu ----------
+
+    fn failures() -> &'static std::sync::Mutex<std::collections::HashMap<String, String>> {
+        static FAILURES: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, String>>> =
+            std::sync::OnceLock::new();
+        FAILURES.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+    }
+
+    fn failed_reason(device_id: &str, item_id: &str) -> Option<String> {
+        let map = failures().lock().ok()?;
+        map.get(&format!("{device_id}|{item_id}")).cloned()
+    }
+
+    /// Mémorise l'échec. Le journal ne reçoit qu'une fois la cause de chaque élément (pas de répétition).
+    fn remember_failure(device_id: &str, item_id: &str, reason: &str) {
+        if let Ok(mut map) = failures().lock() {
+            let key = format!("{device_id}|{item_id}");
+            if !map.contains_key(&key) {
+                map.insert(key, reason.to_string());
+                // Une ligne par cause et par session, pas une ligne par fichier.
+                let cause = reason.split(" (").next().unwrap_or(reason).to_string();
+                static SEEN: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> =
+                    std::sync::OnceLock::new();
+                let seen = SEEN.get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()));
+                if let Ok(mut seen) = seen.lock() {
+                    if seen.insert(cause.clone()) {
+                        log(&format!("aperçu indisponible ({cause}) : icône de repli affichée, nouvelles occurrences non journalisées"));
+                    }
+                }
+            }
+        }
     }
 
     pub fn export(device_id: &str, item_id: &str, dest_dir: &str) -> Result<String, String> {
@@ -474,6 +677,36 @@ mod imp {
         }
         log(&format!("export terminé : « {} »", item.name));
         Ok("ok".to_string())
+    }
+
+    /// Copie temporaire d'une vidéo du téléphone dans %TEMP%\simple-transfert-preview.
+    /// Renvoie le chemin local. Aucun cache : le fichier est supprimé à la fermeture de l'aperçu.
+    pub fn preview_video(device_id: &str, item_id: &str) -> Result<String, String> {
+        let _com = Com::start()?;
+        let device = open(device_id)?;
+        let item = props(&device, item_id)?;
+        if item.is_dir {
+            return Err("un dossier ne peut pas être lu comme vidéo".to_string());
+        }
+        let dir = super::preview_dir();
+        std::fs::create_dir_all(&dir).map_err(|e| format!("dossier temporaire inaccessible : {e}"))?;
+        // Nom unique : évite les collisions entre deux lectures successives.
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let safe: String = item.name.chars().map(|c| if c.is_alphanumeric() || c == '.' || c == '-' { c } else { '_' }).collect();
+        let path = dir.join(format!("{stamp}-{safe}"));
+        let mut file = File::create(&path).map_err(|e| format!("copie temporaire impossible : {e}"))?;
+        let result = read_object(&device, item_id, |chunk| {
+            file.write_all(chunk).map_err(|e| format!("écriture temporaire : {e}"))
+        });
+        if let Err(e) = result {
+            drop(file);
+            let _ = std::fs::remove_file(&path);
+            return Err(e);
+        }
+        Ok(path.to_string_lossy().to_string())
     }
 
     pub fn delete(device_id: &str, item_id: &str) -> Result<String, String> {

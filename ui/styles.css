@@ -317,3 +317,12 @@ body.is-busy { cursor: progress; }
 .update-bar-fill.indeterminate { width: 35%; animation: update-slide 1.1s ease-in-out infinite; }
 .dark .update-bar-fill { background: #3B82F6; }
 @keyframes update-slide { 0% { margin-left: -35%; } 100% { margin-left: 100%; } }
+
+/* ---------- Repère doublon : carte mémoire verte, discrète, à côté de l'œil ---------- */
+.tile-mark {
+  position: absolute; top: 6px; right: 40px; width: 22px; height: 22px; border-radius: 6px;
+  display: flex; align-items: center; justify-content: center; color: var(--ok);
+  background: rgba(255, 255, 255, 0.9); border: 1px solid var(--border); z-index: 2; pointer-events: none;
+}
+.dark .tile-mark { background: rgba(30, 34, 41, 0.9); }
+.tile-mark svg { width: 14px; height: 14px; }

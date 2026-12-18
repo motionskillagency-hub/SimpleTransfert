@@ -82,6 +82,8 @@ export async function navigate(path, silent = false) {
   $('dest-open').disabled = false;
   syncDriveSelect(path);
   renderList(items);
+  // La destination a changé : les repères « déjà présent » sont recalculés pour ce dossier.
+  emit('dest-changed', path);
   if (!silent) log(`Destination : ${path}`);
 }
 

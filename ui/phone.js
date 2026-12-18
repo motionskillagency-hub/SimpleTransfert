@@ -2,8 +2,9 @@
 // vignettes visibles uniquement (phone_thumb), aperçu à la demande, sélection solo et groupe,
 // lasso, clic droit, glisser-déposer. Contrat : CONTRACT.md.
 import {
-  state, emit, invoke, $, el, icon, log, errText, humanSize, isVideo, toast,
+  state, emit, on, invoke, $, el, icon, log, errText, humanSize, isVideo, toast, convertSrc,
 } from './core.js';
+import { checkItems, isMarked, clearMarks as clearMarksCache } from './marks.js';
 
 const POLL_MS = 3000;
 const THUMB_PARALLEL = 2;
@@ -32,9 +33,11 @@ const MESSAGES = {
 // ---------- Initialisation ----------
 export function initPhone() {
   state.phone.auto = false;
-  $('phone-refresh').addEventListener('click', () => {
-    if (state.phone.device) openFolder(currentId(), currentName(), false);
-    else refreshUsb();
+  // Changement de destination : les repères « déjà présent » du dossier téléphone affiché sont recalculés.
+  on('dest-changed', () => {
+    clearMarksCache();
+    const shown = [...itemsById.values()];
+    if (shown.length) checkItems(shown).then(() => shown.forEach(refreshMark));
   });
   $('phone-select-all').addEventListener('click', () => setSelection(visibleIds(), true));
   $('phone-select-none').addEventListener('click', clearSelection);
@@ -123,6 +126,10 @@ export async function openFolder(id, name, resetCrumbs) {
     const items = await invoke('wpd_list', { deviceId: device, parentId: id });
     if (gen !== loadGen) return;
     items.forEach(addPhoneItem);
+    // Repères doublon : vérifiés pour le dossier affiché, sans bloquer l'affichage.
+    checkItems(items).then(() => {
+      if (gen === loadGen) items.forEach(refreshMark);
+    });
     const count = items.length;
     if (!count) renderPhoneState('empty');
     status(`${count} élément(s) dans « ${name} ».`);
@@ -230,8 +237,9 @@ function applySort() {
   }
   const byName = (a, b) => a.name.localeCompare(b.name, 'fr', { numeric: true, sensitivity: 'base' });
   const extOf = (n) => (n.includes('.') ? n.split('.').pop().toLowerCase() : '');
-  // Date absente : repli sur l'ordre d'origine, les éléments sans date sont placés en fin de liste.
-  const timeOf = (a) => (a.modified ? Date.parse(a.modified) || 0 : null);
+  // Timestamp numérique (ms epoch) fourni par le backend : jamais de tri sur une chaîne formatée.
+  // Date absente : les éléments sans date sont placés en fin de liste.
+  const timeOf = (a) => (typeof a.date === 'number' && Number.isFinite(a.date) ? a.date : null);
   const cmp = {
     default: (a, b) => originalOrder.get(a.id) - originalOrder.get(b.id),
     'name-asc': byName,
@@ -266,6 +274,14 @@ function makeTile(item) {
   const thumb = folder ? icon('folder') : icon(video ? 'video' : (item.mime.startsWith('image/') ? 'image' : 'file'));
   const children = [el('div', { class: 'thumb' }, thumb)];
   if (!folder) {
+    children.push(
+      el('span', {
+        class: 'tile-mark hidden',
+        title: 'Déjà transféré ou présent dans la destination',
+        'aria-label': 'Déjà transféré ou présent dans la destination',
+        'data-mark': item.id,
+      }, icon('memory')),
+    );
     children.push(
       el(
         'button',
@@ -383,6 +399,13 @@ function updateCount() {
   $('phone-count').textContent = n ? `${n} élément${n > 1 ? 's' : ''}` : '';
 }
 
+// Affiche ou masque l'icône carte mémoire verte d'un élément (aucune icône si jamais transféré).
+export function refreshMark(item) {
+  const tile = tiles.get(item.id);
+  const mark = tile && tile.querySelector('.tile-mark');
+  if (mark) mark.classList.toggle('hidden', !isMarked(item.id));
+}
+
 // Retire des éléments de la vue (après un déplacement ou une suppression).
 export function removeItems(ids) {
   const gone = new Set(ids);
@@ -413,8 +436,9 @@ function onIntersect(entries) {
 
 function enqueueThumb(id) {
   const item = itemsById.get(id);
-  if (!item || item.is_dir || !item.mime.startsWith('image/')) return;
-  if (state.phone.thumbs.has(id) || queued.has(id)) return;
+  if (!item || item.is_dir) return;
+  if (!item.mime.startsWith('image/') && !item.mime.startsWith('video/')) return;
+  if (state.phone.thumbs.has(id) || queued.has(id) || failedThumbs.has(id)) return;
   queued.add(id);
   thumbQueue.push({ id, device: state.phone.device, gen: loadGen });
   pumpThumbs();
@@ -436,13 +460,32 @@ async function loadThumb({ id, device, gen }) {
   try {
     const base64 = await invoke('phone_thumb', { deviceId: device, itemId: id });
     if (gen !== loadGen) return;
-    if (base64 === null || base64 === undefined) return;
+    if (base64 === null || base64 === undefined) {
+      if (itemsById.get(id)?.mime.startsWith('video/')) paintVideoFallback(id);
+      return;
+    }
     const item = itemsById.get(id);
     const url = `data:${item ? item.mime : 'image/jpeg'};base64,${base64}`;
     state.phone.thumbs.set(id, url);
     paintThumb(id, url);
   } catch (e) {
-    if (gen === loadGen) log(`Aperçu indisponible (${errText(e)})`, 'error');
+    if (gen !== loadGen) return;
+    if (itemsById.get(id)?.mime.startsWith('video/')) paintVideoFallback(id);
+    noteThumbFailure(id, errText(e));
+  }
+}
+
+// Journal des aperçus : les échecs identiques sont regroupés (un seul message par cause, compté)
+// au lieu d'une ligne par fichier. La vignette reste l'icône de repli.
+// Mémoire de session : un élément en échec n'est plus redemandé au téléphone.
+const failedThumbs = new Set();    // id en échec pour la session courante
+const loggedCauses = new Set();    // une seule ligne de journal par cause
+function noteThumbFailure(id, cause) {
+  failedThumbs.add(id);
+  const key = cause.replace(/\(.*$/, '').trim() || 'erreur inconnue';
+  if (!loggedCauses.has(key)) {
+    loggedCauses.add(key);
+    log(`Aperçus indisponibles (${key}) : icône de repli affichée, les autres occurrences ne sont pas journalisées.`, 'error');
   }
 }
 
@@ -452,7 +495,31 @@ function paintThumb(id, url) {
   tile.querySelector('.thumb').replaceChildren(el('img', { src: url, alt: '', decoding: 'async' }));
 }
 
+// Repli visuel d'une vidéo sans vignette : pictogramme vidéo propre, sans message ni journal.
+function paintVideoFallback(id) {
+  const tile = tiles.get(id);
+  if (!tile) return;
+  const thumb = tile.querySelector('.thumb');
+  if (!thumb || thumb.querySelector('img')) return;
+  thumb.replaceChildren(icon('video'));
+  thumb.classList.add('is-video-fallback');
+}
+
 // ---------- Aperçu grand format (chargé à la demande, au clic sur l'œil) ----------
+// Fichier vidéo temporaire en cours de lecture (supprimé à la fermeture ou au changement).
+let previewVideoPath = null;
+
+async function releasePreviewVideo() {
+  const path = previewVideoPath;
+  previewVideoPath = null;
+  if (!path) return;
+  try {
+    await invoke('preview_video_release', { path });
+  } catch (e) {
+    // Ne bloque rien : la purge au démarrage et à la fermeture s'en charge.
+  }
+}
+
 async function openPreview(item) {
   const overlay = $('preview');
   const media = $('preview-media');
@@ -460,8 +527,27 @@ async function openPreview(item) {
   $('preview-name').textContent = item.name;
   media.replaceChildren(el('p', { class: 'muted', text: 'Préparation de l’aperçu…' }));
   overlay.classList.remove('hidden');
-  if (isVideo(item.name) || !item.mime.startsWith('image/')) {
-    media.replaceChildren(el('p', { class: 'muted', text: 'Aperçu non disponible pour ce type de fichier. Copiez-le vers la destination pour l’ouvrir.' }));
+  await releasePreviewVideo();
+  if (isVideo(item.name) || item.mime.startsWith('video/')) {
+    try {
+      media.replaceChildren(el('p', { class: 'muted', text: 'Préparation de la vidéo…' }));
+      const path = await invoke('preview_video_prepare', { deviceId: state.phone.device, itemId: item.id });
+      if (gen !== loadGen || overlay.classList.contains('hidden')) {
+        previewVideoPath = path;
+        await releasePreviewVideo();
+        return;
+      }
+      previewVideoPath = path;
+      const src = convertSrc(path);
+      media.replaceChildren(el('video', { src, controls: 'true', autoplay: 'true', preload: 'auto' }));
+    } catch (e) {
+      // Repli silencieux : aucun journal par clic, message simple dans l'aperçu.
+      media.replaceChildren(el('p', { class: 'muted', text: 'Vidéo indisponible pour ce fichier.' }));
+    }
+    return;
+  }
+  if (!item.mime.startsWith('image/')) {
+    media.replaceChildren(el('p', { class: 'muted', text: 'Aperçu indisponible pour ce type de fichier.' }));
     return;
   }
   try {
@@ -473,14 +559,22 @@ async function openPreview(item) {
     }
     media.replaceChildren(el('img', { src: `data:${item.mime};base64,${base64}`, alt: item.name }));
   } catch (e) {
+    // Pas de journal par clic : la cause est déjà regroupée par noteThumbFailure.
     media.replaceChildren(el('p', { class: 'muted', text: 'Aperçu indisponible pour ce fichier.' }));
-    log(`Aperçu de ${item.name} : ${errText(e)}`, 'error');
   }
 }
 
 export function closePreview() {
   $('preview').classList.add('hidden');
-  $('preview-media').replaceChildren();
+  const media = $('preview-media');
+  // Arrête la lecture avant de supprimer le fichier temporaire.
+  media.querySelectorAll('video').forEach((v) => {
+    v.pause();
+    v.removeAttribute('src');
+    v.load();
+  });
+  media.replaceChildren();
+  releasePreviewVideo();
 }
 
 // ---------- Sélection (fichiers et dossiers) ----------
