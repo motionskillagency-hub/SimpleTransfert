@@ -4,7 +4,7 @@ SimpleTransfert est une application Windows qui transfère photos, vidéos et do
 
 **Télécharger** : [Releases](https://github.com/motionskillagency-hub/SimpleTransfert/releases)
 
-![Aperçu de SimpleTransfert](docs/capture-accueil.png)
+![Aperçu de SimpleTransfert](docs/capture-accueil-v2.png)
 
 ## Nouveautés de la version 0.2.0
 
