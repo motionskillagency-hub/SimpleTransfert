@@ -75,6 +75,10 @@
             <div class="panel-tools">
               <button id="phone-select-all" class="btn btn-secondary" type="button">Tout sélectionner</button>
               <button id="phone-select-none" class="btn btn-secondary" type="button">Tout désélectionner</button>
+              <div class="view-menu">
+                <button id="phone-view-btn" class="btn btn-secondary" type="button" aria-haspopup="menu" aria-expanded="false">Affichage ▾</button>
+                <div id="phone-view-menu" class="menu hidden" role="menu"></div>
+              </div>
               <label class="sort-box">
                 <span class="muted">Trier</span>
                 <select id="phone-sort" class="select" aria-label="Trier le dossier">
@@ -96,8 +100,6 @@
 
             <footer class="panel-foot">
               <span id="phone-sel-count" class="sel-count"></span>
-              <button id="cut-btn" class="btn btn-secondary" type="button" title="Couper (Ctrl+X)">Couper</button>
-              <button id="copy-btn" class="btn btn-secondary" type="button" title="Copier (Ctrl+C)">Copier</button>
               <button id="phone-export" class="btn btn-primary" type="button" disabled>Copier vers la destination</button>
               <button id="phone-delete" class="btn btn-danger" type="button" disabled>Supprimer du téléphone</button>
             </footer>
@@ -118,19 +120,42 @@
               <button id="dest-up" class="btn btn-icon-only" type="button" title="Dossier parent" aria-label="Dossier parent">
                 <span data-icon="up"></span>
               </button>
-              <button id="dest-home" class="btn btn-secondary" type="button">Dossier personnel</button>
               <button id="dest-browse" class="btn btn-secondary" type="button">Parcourir…</button>
               <button id="dest-new" class="btn btn-secondary" type="button">Nouveau dossier</button>
               <button id="dest-open" class="btn btn-secondary" type="button" disabled title="Ouvrir le dossier dans l’Explorateur">Ouvrir le dossier</button>
-              <button id="dest-refresh" class="btn btn-icon-only" type="button" title="Actualiser" aria-label="Actualiser la destination">
-                <span data-icon="refresh"></span>
-              </button>
+            </div>
+
+            <div class="panel-tools">
+              <button id="dest-select-all" class="btn btn-secondary" type="button">Tout sélectionner</button>
+              <button id="dest-select-none" class="btn btn-secondary" type="button">Tout désélectionner</button>
+              <div class="view-menu">
+                <button id="dest-view-btn" class="btn btn-secondary" type="button" aria-haspopup="menu" aria-expanded="false">Affichage ▾</button>
+                <div id="dest-view-menu" class="menu hidden" role="menu"></div>
+              </div>
+              <label class="sort-box">
+                <span class="muted">Trier</span>
+                <select id="dest-sort" class="select" aria-label="Trier la destination">
+                  <option value="default">Par défaut</option>
+                  <option value="name-asc">Nom (A → Z)</option>
+                  <option value="name-desc">Nom (Z → A)</option>
+                  <option value="date-desc">Plus récents</option>
+                  <option value="date-asc">Plus anciens</option>
+                  <option value="type">Type</option>
+                  <option value="size">Taille</option>
+                </select>
+              </label>
             </div>
 
             <div class="panel-body">
               <p id="dest-empty" class="empty-text hidden"></p>
               <ul id="dest-list" class="list"></ul>
             </div>
+
+            <footer class="panel-foot">
+              <span id="dest-sel-count" class="sel-count"></span>
+              <button id="dest-export" class="btn btn-primary" type="button" disabled title="Envoie la sélection vers le dossier ouvert sur le téléphone">Copier vers le téléphone</button>
+              <button id="dest-delete" class="btn btn-danger" type="button" disabled>Supprimer du PC</button>
+            </footer>
           </section>
         </div>
 
@@ -188,6 +213,12 @@
               <h3>Journal technique</h3>
               <p class="muted">Le journal d’activité détaille chaque opération.</p>
               <button id="settings-logs" class="btn btn-secondary" type="button">Ouvrir le journal</button>
+            </div>
+            <div class="settings-card">
+              <h3>Exécution automatique Windows</h3>
+              <p class="muted">Désactive pendant la session la fenêtre qui s’ouvre à la connexion d’un téléphone ou d’un disque. La valeur d’origine est restaurée à la fermeture.</p>
+              <label class="check-row"><input id="autoplay-toggle" type="checkbox" /> Désactiver l’Exécution automatique pendant la session</label>
+              <button id="autoplay-restore" class="btn btn-secondary" type="button">Restaurer Exécution automatique</button>
             </div>
           </section>
 
@@ -269,9 +300,7 @@
   </div>
 
   <!-- ===== Menu contextuel (clic droit) ===== -->
-  <div id="ctx-menu" class="ctx-menu hidden" role="menu">
-    <button id="ctx-copy-dest" class="ctx-item" type="button" role="menuitem">Copier vers la destination</button>
-  </div>
+  <div id="ctx-menu" class="ctx-menu hidden" role="menu"></div>
 
   <!-- ===== Mise à jour disponible (bloque l'application tant qu'un choix n'est pas fait) ===== -->
   <div id="update" class="overlay hidden" role="alertdialog" aria-modal="true" aria-labelledby="update-title">

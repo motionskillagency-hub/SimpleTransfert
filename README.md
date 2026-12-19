@@ -1,10 +1,16 @@
 # SimpleTransfert
 
-SimpleTransfert est une application Windows qui transfère photos, vidéos et documents entre un téléphone Android connecté en USB et votre PC, un disque dur externe ou une clé USB. Elle fonctionne entièrement en local.
+SimpleTransfert est une application Windows qui transfère photos, vidéos et documents entre un téléphone connecté en USB et votre PC, un disque dur externe ou une clé USB. Elle fonctionne entièrement en local.
 
 **Télécharger** : [Releases](https://github.com/motionskillagency-hub/SimpleTransfert/releases)
 
 ![Aperçu de SimpleTransfert](docs/capture-accueil.png)
+
+## Nouveautés de la version 0.2.0
+
+- **Lecture seule iOS** : un iPhone ou iPad exposé en lecture seule est signalé par un badge « Lecture seule iOS ». Le bouton « Copier vers le téléphone », le glisser-déposer vers l'appareil et l'envoi sont bloqués avec un message explicite, au lieu d'échouer en silence.
+- **Intégrité des fichiers** : la copie utilise en priorité le nom d'origine (`WPD_OBJECT_ORIGINAL_FILE_NAME`) afin de conserver l'extension. Si l'extension manque, elle est déduite des premiers octets du fichier, avec détection HEIC/HEIF (`ftyp` heic, heix, mif1) en plus de JPEG, PNG, GIF, WEBP et BMP.
+- **Exécution automatique Windows (session)** : une option désactive l'Exécution automatique pendant la session (`DisableAutoplay`). La valeur d'origine est sauvegardée dans `autoplay-backup.json`, restaurée à la fermeture de l'application, et restaurée au démarrage suivant si l'application s'est arrêtée brutalement. Un bouton « Restaurer Exécution automatique » permet de rétablir la valeur à tout moment.
 
 ## Fonctions principales
 
@@ -17,10 +23,15 @@ SimpleTransfert est une application Windows qui transfère photos, vidéos et do
 
 ## Installation (Windows 10 et 11)
 
-1. Ouvrez la page [Releases](https://github.com/motionskillagency-hub/SimpleTransfert/releases).
-2. Téléchargez l'installateur `SimpleTransfert_x.y.z_x64-setup.exe` (NSIS) ou le `.msi`.
-3. Lancez-le et suivez les étapes.
-4. Pour utiliser un téléphone, branchez-le en USB, déverrouillez-le et choisissez « Transfert de fichiers » (MTP).
+Les fichiers de la version 0.2.0 sont disponibles sur la page [Releases](https://github.com/motionskillagency-hub/SimpleTransfert/releases) :
+
+- `SimpleTransfert_0.2.0_x64-setup.exe` : installateur NSIS (recommandé) ;
+- `SimpleTransfert_0.2.0_x64_en-US.msi` : installateur MSI ;
+- `simple-transfert.exe` : exécutable portable, sans installation.
+
+1. Téléchargez l'installateur ou l'exécutable portable.
+2. Lancez-le et suivez les étapes.
+3. Pour utiliser un téléphone, branchez-le en USB, déverrouillez-le et choisissez « Transfert de fichiers » (MTP). Pour un iPhone ou un iPad, déverrouillez-le et approuvez l'ordinateur ; l'accès peut être en lecture seule (voir ci-dessus).
 
 ## Compilation (Tauri v2)
 
@@ -32,6 +43,10 @@ cargo tauri build      # génération de l'exécutable et des installateurs
 ```
 
 Le script `release.ps1` (ou `build-release.cmd`) met à jour la version et lance le build.
+
+## Statut
+
+Le comportement avec iPhone et iPad (lecture seule, copie HEIC) reste à confirmer sur appareil réel.
 
 ## Licence
 

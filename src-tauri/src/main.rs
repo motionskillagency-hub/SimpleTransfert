@@ -6,6 +6,7 @@ use std::fs;
 use std::net::UdpSocket;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
+mod autoplay;
 mod history;
 mod wpd;
 
@@ -114,6 +115,107 @@ fn create_folder(parent: String, name: String) -> Result<String, String> {
     let path = PathBuf::from(&parent).join(name);
     fs::create_dir(&path).map_err(|e| format!("création impossible : {e}"))?;
     Ok(path.to_string_lossy().into_owned())
+}
+
+/// Supprime un fichier ou un dossier PC, uniquement s'il se trouve strictement sous `root`
+/// (le dossier de destination choisi). Les chemins sont canonicalisés : les `..` et les liens
+/// symboliques qui sortiraient de `root` sont refusés. Le dossier `root` lui-même n'est jamais supprimé.
+#[tauri::command]
+fn local_delete(root: String, path: String) -> Result<String, String> {
+    let root_real = fs::canonicalize(&root).map_err(|e| format!("dossier de destination introuvable : {e}"))?;
+    let target_real = fs::canonicalize(&path).map_err(|e| format!("élément introuvable : {e}"))?;
+    if target_real == root_real || !target_real.starts_with(&root_real) {
+        return Err("suppression refusée : l'élément n'est pas dans le dossier de destination".to_string());
+    }
+    let meta = fs::symlink_metadata(&path).map_err(|e| format!("lecture impossible : {e}"))?;
+    let result = if meta.file_type().is_symlink() {
+        fs::remove_file(&path)
+    } else if meta.is_dir() {
+        fs::remove_dir_all(&path)
+    } else {
+        fs::remove_file(&path)
+    };
+    result.map_err(|e| format!("suppression impossible : {e}"))?;
+    Ok("ok".to_string())
+}
+
+/// Reconnaît une image d'après ses magic bytes (JPEG, PNG, GIF, WEBP, BMP). None sinon.
+fn sniff_image(h: &[u8]) -> Option<&'static str> {
+    if h.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some("image/jpeg")
+    } else if h.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+        Some("image/png")
+    } else if h.starts_with(b"GIF87a") || h.starts_with(b"GIF89a") {
+        Some("image/gif")
+    } else if h.len() >= 12 && h.starts_with(b"RIFF") && &h[8..12] == b"WEBP" {
+        Some("image/webp")
+    } else if h.starts_with(b"BM") {
+        Some("image/bmp")
+    } else {
+        None
+    }
+}
+
+/// Miniature d'une image PC en base64 (lecture directe, sans protocole d'assets).
+/// Le fichier doit être strictement sous `root` (canonicalisé) et faire moins de 25 Mo.
+/// Renvoie None si le fichier n'est pas une image prise en charge ou est trop lourd.
+#[tauri::command]
+async fn local_thumb(root: String, path: String) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || -> Result<Option<String>, String> {
+        const MAX_BYTES: u64 = 25 * 1024 * 1024;
+        let root_real = fs::canonicalize(&root).map_err(|e| format!("dossier introuvable : {e}"))?;
+        let file_real = fs::canonicalize(&path).map_err(|e| format!("fichier introuvable : {e}"))?;
+        if file_real == root_real || !file_real.starts_with(&root_real) {
+            return Err("aperçu refusé : fichier hors du dossier de destination".to_string());
+        }
+        let meta = fs::metadata(&file_real).map_err(|e| format!("lecture impossible : {e}"))?;
+        if !meta.is_file() {
+            return Ok(None);
+        }
+        // Type détecté d'après les premiers octets du fichier, et non d'après son nom.
+        let mut head = Vec::with_capacity(12);
+        {
+            use std::io::Read;
+            fs::File::open(&file_real)
+                .and_then(|f| f.take(12).read_to_end(&mut head))
+                .map_err(|e| format!("lecture impossible : {e}"))?;
+        }
+        let Some(mime) = sniff_image(&head) else {
+            return Ok(None);
+        };
+        if meta.len() > MAX_BYTES {
+            return Ok(None);
+        }
+        let bytes = fs::read(&file_real).map_err(|e| format!("lecture impossible : {e}"))?;
+        Ok(Some(format!("data:{mime};base64,{}", wpd::base64_encode(&bytes))))
+    })
+    .await
+    .map_err(|e| format!("opération interrompue : {e}"))?
+}
+
+/// Renomme un fichier ou un dossier PC, uniquement s'il se trouve strictement sous `root`.
+/// Refuse le dossier `root` lui-même et toute collision avec un élément existant.
+#[tauri::command]
+fn local_rename(root: String, path: String, new_name: String) -> Result<String, String> {
+    let new_name = new_name.trim();
+    if new_name.is_empty() {
+        return Err("nom vide".to_string());
+    }
+    if new_name.chars().any(|c| "\\/:*?\"<>|".contains(c) || c.is_control()) {
+        return Err("nom contenant un caractère interdit".to_string());
+    }
+    let root_real = fs::canonicalize(&root).map_err(|e| format!("dossier de destination introuvable : {e}"))?;
+    let target_real = fs::canonicalize(&path).map_err(|e| format!("élément introuvable : {e}"))?;
+    if target_real == root_real || !target_real.starts_with(&root_real) {
+        return Err("renommage refusé : l'élément n'est pas dans le dossier de destination".to_string());
+    }
+    let parent = target_real.parent().ok_or_else(|| "dossier parent introuvable".to_string())?;
+    let dest = parent.join(new_name);
+    if fs::symlink_metadata(&dest).is_ok() {
+        return Err(format!("« {new_name} » existe déjà à cet endroit"));
+    }
+    fs::rename(&target_real, &dest).map_err(|e| format!("renommage impossible : {e}"))?;
+    Ok(dest.to_string_lossy().into_owned())
 }
 
 /// Copie des fichiers et dossiers (récursivement) dans un dossier.
@@ -309,20 +411,34 @@ fn main() {
             wpd::phone_thumb,
             wpd::phone_export,
             wpd::phone_delete,
+            wpd::phone_send,
+            wpd::phone_rename,
+            local_delete,
+            local_rename,
+            local_thumb,
             wpd::preview_video_prepare,
             wpd::preview_video_release,
             check_update,
             install_update,
             history::history_add,
             history::history_check,
-            history::dest_check
+            history::dest_check,
+            autoplay::autoplay_status,
+            autoplay::autoplay_set,
+            autoplay::autoplay_restore
         ])
+        .setup(|app| {
+            autoplay::startup(app.handle());
+            Ok(())
+        })
         .build(tauri::generate_context!())
         .expect("erreur au lancement de SimpleTransfert")
-        .run(|_app, event| {
-            // Fermeture de l'application : supprime toute copie vidéo restante.
+        .run(|app, event| {
+            // Fermeture de l'application : supprime toute copie vidéo restante
+            // et restaure l'exécution automatique Windows.
             if let tauri::RunEvent::Exit = event {
                 wpd::purge_preview_dir();
+                autoplay::restore_on_exit(app);
             }
         });
 }

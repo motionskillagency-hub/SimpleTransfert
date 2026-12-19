@@ -10,6 +10,8 @@ pub struct UsbStatus {
     pub connected: bool,
     pub device_id: String,
     pub name: String,
+    /// Vrai pour un iPhone ou un iPad (stockage Apple exposé en WPD, souvent en lecture seule).
+    pub apple: bool,
 }
 
 /// Un élément d'un dossier du téléphone (contrat : wpd_list).
@@ -17,6 +19,9 @@ pub struct UsbStatus {
 pub struct WpdItem {
     pub id: String,
     pub name: String,
+    /// Nom utilisé pour la copie sur le PC (nom d'origine si WPD_OBJECT_NAME n'a pas d'extension).
+    #[serde(skip)]
+    pub copy_name: String,
     pub is_dir: bool,
     pub size: u64,
     pub mime: String,
@@ -27,6 +32,9 @@ pub struct WpdItem {
 
 /// Au-delà de cette taille, aucun aperçu n'est généré (l'interface affiche une icône).
 const THUMB_MAX_BYTES: u64 = 8 * 1024 * 1024;
+
+/// Au-delà de cette taille, l'aperçu grand format d'une image n'est pas généré.
+const PREVIEW_MAX_BYTES: u64 = 32 * 1024 * 1024;
 
 /// Identifiant WPD de la racine de l'appareil.
 const ROOT_ID: &str = "DEVICE";
@@ -66,9 +74,11 @@ pub async fn wpd_list(device_id: String, parent_id: String) -> Result<Vec<WpdIte
 /// phone_thumb(device_id, item_id) -> base64_string | null
 /// Renvoie le contenu d'une image en base64, ou null pour les vidéos, dossiers et fichiers trop lourds.
 #[tauri::command]
-pub async fn phone_thumb(device_id: String, item_id: String) -> Result<Option<String>, String> {
+pub async fn phone_thumb(device_id: String, item_id: String, full: Option<bool>) -> Result<Option<String>, String> {
+    // full = true : aperçu grand format (œil). Ignore la mémoire des vignettes en échec.
+    let full = full.unwrap_or(false);
     // Pas de journal par appel : les échecs d'aperçu sont regroupés dans imp::thumb.
-    tauri::async_runtime::spawn_blocking(move || imp::thumb(&device_id, &item_id))
+    tauri::async_runtime::spawn_blocking(move || imp::thumb(&device_id, &item_id, full))
         .await
         .map_err(|e| format!("opération interrompue : {e}"))?
 }
@@ -126,6 +136,22 @@ pub async fn phone_delete(device_id: String, item_id: String) -> Result<String, 
     run(move || imp::delete(&device_id, &item_id)).await
 }
 
+/// phone_rename(device_id, item_id, new_name) -> ok | err
+/// Renomme un fichier ou un dossier du téléphone. Refus explicite si l'appareil le refuse.
+#[tauri::command]
+pub async fn phone_rename(device_id: String, item_id: String, new_name: String) -> Result<String, String> {
+    run(move || imp::rename(&device_id, &item_id, &new_name)).await
+}
+
+/// phone_send(device_id, parent_id, source) -> ok | ignoré | err
+/// Envoie un fichier du PC dans le dossier du téléphone ouvert (parent_id vide = racine).
+/// « ignoré » : un fichier de même nom et même taille existe déjà dans ce dossier.
+/// L'interface appelle la commande une fois par fichier, ce qui donne la progression.
+#[tauri::command]
+pub async fn phone_send(device_id: String, parent_id: String, source: String) -> Result<String, String> {
+    run(move || imp::send(&device_id, &parent_id, &source)).await
+}
+
 /// Type MIME déduit de l'extension du fichier.
 fn mime_for(name: &str, is_dir: bool) -> String {
     if is_dir {
@@ -158,7 +184,7 @@ fn mime_for(name: &str, is_dir: bool) -> String {
 }
 
 /// Encodage base64 standard (sans dépendance externe).
-fn base64_encode(data: &[u8]) -> String {
+pub(crate) fn base64_encode(data: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
     for chunk in data.chunks(3) {
@@ -186,7 +212,7 @@ mod imp {
     pub fn list(_device_id: &str, _parent_id: &str) -> Result<Vec<WpdItem>, String> {
         Err(MESSAGE.to_string())
     }
-    pub fn thumb(_device_id: &str, _item_id: &str) -> Result<Option<String>, String> {
+    pub fn thumb(_device_id: &str, _item_id: &str, _full: bool) -> Result<Option<String>, String> {
         Err(MESSAGE.to_string())
     }
     pub fn export(_device_id: &str, _item_id: &str, _dest_dir: &str) -> Result<String, String> {
@@ -195,17 +221,23 @@ mod imp {
     pub fn delete(_device_id: &str, _item_id: &str) -> Result<String, String> {
         Err(MESSAGE.to_string())
     }
+    pub fn send(_device_id: &str, _parent_id: &str, _source: &str) -> Result<String, String> {
+        Err(MESSAGE.to_string())
+    }
     pub fn preview_video(_device_id: &str, _item_id: &str) -> Result<String, String> {
+        Err(MESSAGE.to_string())
+    }
+    pub fn rename(_device_id: &str, _item_id: &str, _new_name: &str) -> Result<String, String> {
         Err(MESSAGE.to_string())
     }
 }
 
 #[cfg(windows)]
 mod imp {
-    use super::{base64_encode, log, mime_for, UsbStatus, WpdItem, ROOT_ID, THUMB_MAX_BYTES};
+    use super::{base64_encode, log, mime_for, UsbStatus, WpdItem, PREVIEW_MAX_BYTES, ROOT_ID, THUMB_MAX_BYTES};
     use std::ffi::c_void;
     use std::fs::File;
-    use std::io::Write;
+    use std::io::{Read, Write};
     use std::path::{Path, PathBuf};
     use windows::core::{GUID, PCWSTR, PWSTR};
     use windows::Win32::Foundation::PROPERTYKEY;
@@ -213,6 +245,7 @@ mod imp {
     use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
     use windows::Win32::System::Variant::VT_DATE;
     use windows::Win32::System::Com::*;
+    use windows::Win32::System::Com::STGC;
 
     /// Initialise COM pour le thread courant ; libéré automatiquement à la fin de l'opération.
     struct Com;
@@ -323,6 +356,12 @@ mod imp {
         String::from_utf16_lossy(&buf[..end])
     }
 
+    /// Vrai pour un iPhone ou un iPad (le nom WPD contient « Apple », « iPhone » ou « iPad »).
+    fn is_apple(name: &str) -> bool {
+        let n = name.to_ascii_lowercase();
+        n.contains("apple") || n.contains("iphone") || n.contains("ipad")
+    }
+
     /// Ouvre une session avec l'appareil. Échoue proprement si le téléphone est verrouillé
     /// ou si le mode « Transfert de fichiers » n'est pas actif.
     fn open(device_id: &str) -> Result<IPortableDevice, String> {
@@ -351,6 +390,21 @@ mod imp {
         let name = unsafe { values.GetStringValue(&WPD_OBJECT_NAME) }
             .map(take)
             .unwrap_or_default();
+        // Certains appareils n'exposent pas l'extension dans WPD_OBJECT_NAME : le nom d'origine la fournit.
+        let original = unsafe { values.GetStringValue(&WPD_OBJECT_ORIGINAL_FILE_NAME) }
+            .map(take)
+            .unwrap_or_default();
+        let type_name = if Path::new(&name).extension().is_some() || original.is_empty() {
+            name.clone()
+        } else {
+            original.clone()
+        };
+        // Nom de copie : WPD_OBJECT_ORIGINAL_FILE_NAME en priorité, s'il a une extension.
+        let copy_name = if !original.is_empty() && Path::new(&original).extension().is_some() {
+            original.clone()
+        } else {
+            name.clone()
+        };
         let content_type: GUID = unsafe { values.GetGuidValue(&WPD_OBJECT_CONTENT_TYPE) }.unwrap_or_default();
         // Un dossier a le type FOLDER. Les stockages du téléphone (« Espace de stockage interne »)
         // ont le type FUNCTIONAL_OBJECT : ils se parcourent comme des dossiers.
@@ -361,8 +415,9 @@ mod imp {
             .or_else(|| date_prop(&values, &WPD_OBJECT_DATE_MODIFIED));
         Ok(WpdItem {
             id: item_id.to_string(),
-            mime: mime_for(&name, is_dir),
+            mime: mime_for(&type_name, is_dir),
             name,
+            copy_name,
             is_dir,
             size,
             date,
@@ -374,7 +429,7 @@ mod imp {
         device: &IPortableDevice,
         item_id: &str,
         sink: impl FnMut(&[u8]) -> Result<(), String>,
-    ) -> Result<(), String> {
+    ) -> Result<u64, String> {
         read_resource(device, item_id, &WPD_RESOURCE_DEFAULT, sink)
     }
 
@@ -384,7 +439,7 @@ mod imp {
         item_id: &str,
         key: &PROPERTYKEY,
         mut sink: impl FnMut(&[u8]) -> Result<(), String>,
-    ) -> Result<(), String> {
+    ) -> Result<u64, String> {
         let content = unsafe { device.Content() }.map_err(|e| format!("contenu inaccessible : {e}"))?;
         let resources = unsafe { content.Transfer() }.map_err(|e| format!("transfert WPD indisponible : {e}"))?;
         let id = wide(item_id);
@@ -394,6 +449,7 @@ mod imp {
             .map_err(|e| format!("lecture du fichier impossible : {e}"))?;
         let stream = opened.ok_or_else(|| "flux du fichier indisponible".to_string())?;
         let mut chunk = vec![0u8; 256 * 1024];
+        let mut total = 0u64;
         loop {
             let mut read = 0u32;
             let hr = unsafe { stream.Read(chunk.as_mut_ptr() as *mut c_void, chunk.len() as u32, Some(&mut read)) };
@@ -404,8 +460,10 @@ mod imp {
                 break;
             }
             sink(&chunk[..read as usize])?;
+            total += read as u64;
         }
-        Ok(())
+        // Nombre d'octets réellement lus : sert à détecter un flux incomplet.
+        Ok(total)
     }
 
     /// Chemin libre dans `dir` : ajoute « (2) », « (3)… » si le nom existe déjà.
@@ -469,19 +527,82 @@ mod imp {
         Ok(items)
     }
 
+    /// Type d'image d'après les octets d'en-tête (JPEG, PNG, GIF, WEBP, BMP).
+    fn sniff_image(h: &[u8]) -> Option<&'static str> {
+        if h.starts_with(&[0xFF, 0xD8, 0xFF]) {
+            Some("jpg")
+        } else if h.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+            Some("png")
+        } else if h.starts_with(b"GIF87a") || h.starts_with(b"GIF89a") {
+            Some("gif")
+        } else if h.len() >= 12 && &h[0..4] == b"RIFF" && &h[8..12] == b"WEBP" {
+            Some("webp")
+        } else if h.starts_with(b"BM") {
+            Some("bmp")
+        } else if h.len() >= 12
+            && &h[4..8] == b"ftyp"
+            && [b"heic", b"heix", b"mif1", b"heim", b"heis", b"hevc"].iter().any(|b| &h[8..12] == *b)
+        {
+            // HEIC/HEIF (photos d'iPhone) : boîte ftyp avec une marque heic, heix, mif1…
+            Some("heic")
+        } else {
+            None
+        }
+    }
+
+    /// Nom final : garde l'extension d'origine ; si elle manque, la déduit des premiers octets.
+    fn name_with_extension(name: &str, head: &[u8]) -> String {
+        if Path::new(name).extension().is_some() {
+            return name.to_string();
+        }
+        match sniff_image(head) {
+            Some(ext) => format!("{name}.{ext}"),
+            None => name.to_string(),
+        }
+    }
+
+    /// Crée le fichier de destination, avec un nom libre et une extension cohérente.
+    fn create_target(dest_dir: &Path, name: &str, head: &[u8]) -> Result<(File, PathBuf), String> {
+        let target = unique_path(dest_dir, &name_with_extension(name, head));
+        let file = File::create(&target).map_err(|e| format!("écriture impossible : {e}"))?;
+        log(&format!("copie de « {name} » vers {}", target.display()));
+        Ok((file, target))
+    }
+
     /// Copie un fichier du téléphone dans `dest_dir`.
     fn copy_file(device: &IPortableDevice, item: &WpdItem, dest_dir: &Path) -> Result<(), String> {
-        let target = unique_path(dest_dir, &item.name);
-        log(&format!("copie de « {} » vers {}", item.name, target.display()));
-        let mut file = File::create(&target).map_err(|e| format!("écriture impossible : {e}"))?;
+        // Le fichier est créé au premier morceau reçu : ses octets d'en-tête servent à fixer l'extension.
+        let mut created: Option<(File, PathBuf)> = None;
         let result = read_object(device, &item.id, |chunk| {
+            if created.is_none() {
+                created = Some(create_target(dest_dir, &item.copy_name, chunk)?);
+            }
+            let (file, _) = created.as_mut().ok_or_else(|| "fichier non créé".to_string())?;
             file.write_all(chunk).map_err(|e| format!("écriture interrompue : {e}"))
         });
-        if let Err(e) = result {
+        let written = match result {
+            Ok(n) => n,
+            Err(e) => {
+                if let Some((_, path)) = &created {
+                    let _ = std::fs::remove_file(path);
+                }
+                return Err(e);
+            }
+        };
+        // Fichier vide : aucun morceau reçu, il est tout de même créé.
+        let target = match created {
+            Some((_, path)) => path,
+            None => create_target(dest_dir, &item.copy_name, &[])?.1,
+        };
+        // Flux incomplet : le fichier copié doit avoir la taille annoncée par le téléphone.
+        if item.size > 0 && written != item.size {
             let _ = std::fs::remove_file(&target);
-            return Err(e);
+            return Err(format!(
+                "copie incomplète de « {} » : {written} octet(s) reçus sur {} attendus, fichier supprimé",
+                item.name, item.size
+            ));
         }
-        log(&format!("copie terminée : « {} »", item.name));
+        log(&format!("copie terminée : « {} » ({written} octets)", item.name));
         Ok(())
     }
 
@@ -517,16 +638,29 @@ mod imp {
         let _com = Com::start()?;
         let m = manager()?;
         let ids = device_ids(&m)?;
-        match ids.first() {
-            Some(id) => {
-                let name = friendly_name(&m, id);
-                log(&format!("appareil connecté : {name}"));
-                Ok(UsbStatus { connected: true, device_id: id.clone(), name })
+        // Plusieurs appareils WPD (caméra, autre téléphone…) : un iPhone/iPad est préféré, sinon le premier.
+        let mut chosen: Option<(String, String)> = None;
+        for id in &ids {
+            let name = friendly_name(&m, id);
+            if is_apple(&name) {
+                chosen = Some((id.clone(), name));
+                break;
+            }
+            if chosen.is_none() {
+                chosen = Some((id.clone(), name));
+            }
+        }
+        match chosen {
+            Some((id, name)) => {
+                let apple = is_apple(&name);
+                log(&format!("appareil connecté : {name}{}", if apple { " (Apple : écriture souvent refusée)" } else { "" }));
+                Ok(UsbStatus { connected: true, device_id: id, name, apple })
             }
             None => Ok(UsbStatus {
                 connected: false,
                 device_id: String::new(),
                 name: String::new(),
+                apple: false,
             }),
         }
     }
@@ -545,20 +679,24 @@ mod imp {
     /// - Cache disque dans %TEMP%\simple-transfert-thumbs, clé = appareil + id + taille + date.
     /// - Mémoire de session : un élément en échec n'est plus retenté (icône de repli).
     /// - Réessai court sur « ressource occupée » (0x800700AA).
-    pub fn thumb(device_id: &str, item_id: &str) -> Result<Option<String>, String> {
-        if let Some(reason) = failed_reason(device_id, item_id) {
-            return Err(reason);
+    pub fn thumb(device_id: &str, item_id: &str, full: bool) -> Result<Option<String>, String> {
+        if !full {
+            if let Some(reason) = failed_reason(device_id, item_id) {
+                return Err(reason);
+            }
         }
-        match retry_busy(|| thumb_once(device_id, item_id)) {
+        match retry_busy(|| thumb_once(device_id, item_id, full)) {
             Ok(value) => Ok(value),
             Err(e) => {
-                remember_failure(device_id, item_id, &e);
+                if !full {
+                    remember_failure(device_id, item_id, &e);
+                }
                 Err(e)
             }
         }
     }
 
-    fn thumb_once(device_id: &str, item_id: &str) -> Result<Option<String>, String> {
+    fn thumb_once(device_id: &str, item_id: &str, full: bool) -> Result<Option<String>, String> {
         let _com = Com::start()?;
         let device = open(device_id)?;
         let item = props(&device, item_id)?;
@@ -566,7 +704,8 @@ mod imp {
             return Ok(None);
         }
         let video = item.mime.starts_with("video/");
-        if !video && (!item.mime.starts_with("image/") || item.size > THUMB_MAX_BYTES) {
+        let limit = if full { PREVIEW_MAX_BYTES } else { THUMB_MAX_BYTES };
+        if !video && (!item.mime.starts_with("image/") || item.size > limit) {
             return Ok(None);
         }
         let key = cache_key(device_id, &item);
@@ -707,6 +846,176 @@ mod imp {
             return Err(e);
         }
         Ok(path.to_string_lossy().to_string())
+    }
+
+    /// Envoie un fichier du PC vers le dossier `parent_id` du téléphone, par blocs.
+    /// Statut : « ok », « ignoré » (même nom et même taille déjà présents) ou erreur COM explicite.
+    pub fn send(device_id: &str, parent_id: &str, source: &str) -> Result<String, String> {
+        let _com = Com::start()?;
+        let src = PathBuf::from(source);
+        let meta = std::fs::metadata(&src).map_err(|e| format!("fichier source illisible : {e}"))?;
+        let name = src
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or_else(|| "nom de fichier invalide".to_string())?
+            .to_string();
+        if meta.is_dir() {
+            log(&format!("envoi ignoré (dossier non pris en charge) : « {name} »"));
+            return Err(format!("« {name} » est un dossier : l'envoi de dossiers n'est pas pris en charge"));
+        }
+        let size = meta.len();
+        let parent = if parent_id.trim().is_empty() { ROOT_ID } else { parent_id };
+        let device = open(device_id).map_err(|e| format!("envoi de « {name} » : {e}"))?;
+
+        // La racine de l'appareil n'accepte pas de fichiers : il faut un dossier ouvert.
+        if parent == ROOT_ID {
+            return Err(format!(
+                "envoi de « {name} » refusé : ouvrez un dossier du téléphone (la racine n'accepte pas de fichiers) — chemin cible WPD : racine de l'appareil"
+            ));
+        }
+        let parent_item = props(&device, parent)
+            .map_err(|e| format!("envoi de « {name} » : dossier cible illisible ({e})"))?;
+        if !parent_item.is_dir {
+            return Err(format!("envoi de « {name} » refusé : la cible n'est pas un dossier — chemin cible WPD : {}", parent_item.name));
+        }
+        let cible = format!("{} / {name}", parent_item.name);
+        let fail = |m: String| format!("{m} — chemin cible WPD : {cible}");
+
+        // Un fichier de même nom bloquerait l'écriture : même taille = déjà présent, sinon erreur explicite.
+        let siblings = read_children(&device, parent).map_err(|e| fail(format!("envoi de « {name} » : {e}")))?;
+        if let Some(existing) = siblings.iter().find(|s| !s.is_dir && s.name == name) {
+            if existing.size == size {
+                log(&format!("ignoré (déjà présent sur le téléphone) : « {name} »"));
+                return Ok("ignoré".to_string());
+            }
+            return Err(fail(format!(
+                "« {name} » existe déjà sur le téléphone avec une autre taille ({} o contre {size} o sur le PC)",
+                existing.size
+            )));
+        }
+
+        log(&format!("envoi de « {name} » ({size} octets) vers « {cible} »"));
+        let content = unsafe { device.Content() }.map_err(|e| format!("contenu inaccessible : {e}"))?;
+        let values: IPortableDeviceValues =
+            unsafe { CoCreateInstance(&PortableDeviceValues, None, CLSCTX_INPROC_SERVER) }
+                .map_err(|e| format!("paramètres d'envoi indisponibles : {e}"))?;
+        let parent_w = wide(parent);
+        let name_w = wide(&name);
+        unsafe { values.SetStringValue(&WPD_OBJECT_PARENT_ID, PCWSTR(parent_w.as_ptr())) }
+            .map_err(|e| format!("paramètres d'envoi refusés : {e}"))?;
+        unsafe { values.SetStringValue(&WPD_OBJECT_NAME, PCWSTR(name_w.as_ptr())) }
+            .map_err(|e| format!("paramètres d'envoi refusés : {e}"))?;
+        unsafe { values.SetGuidValue(&WPD_OBJECT_CONTENT_TYPE, &WPD_CONTENT_TYPE_GENERIC_FILE) }
+            .map_err(|e| format!("paramètres d'envoi refusés : {e}"))?;
+        unsafe { values.SetUnsignedLargeIntegerValue(&WPD_OBJECT_SIZE, size) }
+            .map_err(|e| format!("paramètres d'envoi refusés : {e}"))?;
+
+        let mut optimal = 0u32;
+        let mut stream: Option<IStream> = None;
+        let mut cookie = PWSTR(std::ptr::null_mut());
+        let created = unsafe { content.CreateObjectWithPropertiesAndData(&values, &mut stream, &mut optimal, &mut cookie) };
+        if let Err(e) = &created {
+            // 0x80070050 (« Le fichier existe ») : un élément de même nom est déjà présent. Ignoré, le lot continue.
+            if e.code().0 as u32 == 0x8007_0050 {
+                log(&format!("ignoré (nom déjà utilisé sur le téléphone) : « {name} »"));
+                return Ok("ignoré".to_string());
+            }
+            // 0x80070005 (accès refusé) : iPhone/iPad en lecture seule sous WPD, ou dossier protégé.
+            if e.code().0 as u32 == 0x8007_0005 {
+                return Err(fail(format!("« {name} » refusé : l'appareil n'autorise pas l'écriture ici (iPhone/iPad en lecture seule sous Windows, ou dossier protégé)")));
+            }
+        }
+        created.map_err(|e| fail(format!("création de « {name} » refusée par le téléphone : {e}")))?;
+        take(cookie);
+        let stream = stream.ok_or_else(|| fail(format!("flux d'écriture indisponible pour « {name} »")))?;
+
+        let mut file = File::open(&src).map_err(|e| fail(format!("lecture de « {name} » impossible : {e}")))?;
+        let mut buffer = vec![0u8; (optimal as usize).clamp(64 * 1024, 1024 * 1024)];
+        let mut sent: u64 = 0;
+        loop {
+            let n = file
+                .read(&mut buffer)
+                .map_err(|e| fail(format!("lecture de « {name} » interrompue : {e}")))?;
+            if n == 0 {
+                break;
+            }
+            let mut written = 0u32;
+            let hr = unsafe { stream.Write(buffer.as_ptr() as *const c_void, n as u32, Some(&mut written)) };
+            if hr.is_err() || written as usize != n {
+                // Flux fermé avant la fin : on le libère, puis on signale l'échec.
+                drop(stream);
+                return Err(fail(format!(
+                    "écriture interrompue pour « {name} » ({sent} octets sur {size}) : {hr:?}"
+                )));
+            }
+            sent += n as u64;
+        }
+        if sent != size {
+            drop(stream);
+            return Err(fail(format!("flux incomplet pour « {name} » : {sent} octets sur {size}")));
+        }
+        let commit = unsafe { stream.Commit(STGC(0)) };
+        // Libération explicite du flux après validation.
+        drop(stream);
+        commit.map_err(|e| fail(format!("validation de « {name} » refusée : {e}")))?;
+        log(&format!("envoyé : « {name} » ({sent} octets) vers « {cible} »"));
+        Ok("ok".to_string())
+    }
+
+    /// Renomme un élément du téléphone (WPD_OBJECT_NAME). Refus explicite si l'appareil le refuse.
+    pub fn rename(device_id: &str, item_id: &str, new_name: &str) -> Result<String, String> {
+        let _com = Com::start()?;
+        let new_name = new_name.trim();
+        if new_name.is_empty() || new_name.chars().any(|c| "\\/:*?\"<>|".contains(c) || c.is_control()) {
+            return Err("nom refusé : vide ou contenant un caractère interdit".to_string());
+        }
+        let device = open(device_id)?;
+        let item = props(&device, item_id)?;
+        if item.name == new_name {
+            return Ok("ok".to_string());
+        }
+        // Collision : un élément de même nom dans le même dossier bloquerait le renommage.
+        let content = unsafe { device.Content() }.map_err(|e| format!("contenu inaccessible : {e}"))?;
+        let parent_id = read_parent_id(&device, item_id)?;
+        let siblings = read_children(&device, &parent_id)?;
+        if siblings.iter().any(|s| s.name == new_name && s.id != item_id) {
+            return Err(format!("« {new_name} » existe déjà sur le téléphone à cet endroit"));
+        }
+        let properties = unsafe { content.Properties() }.map_err(|e| format!("propriétés inaccessibles : {e}"))?;
+        let values: IPortableDeviceValues =
+            unsafe { CoCreateInstance(&PortableDeviceValues, None, CLSCTX_INPROC_SERVER) }
+                .map_err(|e| format!("paramètres de renommage indisponibles : {e}"))?;
+        let id_w = wide(item_id);
+        let name_w = wide(new_name);
+        unsafe { values.SetStringValue(&WPD_OBJECT_ID, PCWSTR(id_w.as_ptr())) }
+            .map_err(|e| format!("paramètres de renommage refusés : {e}"))?;
+        unsafe { values.SetStringValue(&WPD_OBJECT_NAME, PCWSTR(name_w.as_ptr())) }
+            .map_err(|e| format!("paramètres de renommage refusés : {e}"))?;
+        // SetValues renvoie les valeurs réellement acceptées : un nom refusé ne doit pas passer pour un succès.
+        let accepted = unsafe { properties.SetValues(PCWSTR(id_w.as_ptr()), &values) }
+            .map_err(|e| format!("renommage refusé par le téléphone : {e}"))?;
+        let applied = unsafe { accepted.GetStringValue(&WPD_OBJECT_NAME) }.map(take).unwrap_or_default();
+        if applied != new_name {
+            return Err(format!("renommage refusé par le téléphone (nom retenu : « {applied} »)"));
+        }
+        log(&format!("renommé sur le téléphone : « {} » → « {new_name} »", item.name));
+        Ok("ok".to_string())
+    }
+
+    /// Identifiant du dossier parent d'un élément (WPD_OBJECT_PARENT_ID).
+    fn read_parent_id(device: &IPortableDevice, item_id: &str) -> Result<String, String> {
+        let content = unsafe { device.Content() }.map_err(|e| format!("contenu inaccessible : {e}"))?;
+        let properties = unsafe { content.Properties() }.map_err(|e| format!("propriétés inaccessibles : {e}"))?;
+        let id = wide(item_id);
+        let values = unsafe { properties.GetValues(PCWSTR(id.as_ptr()), None) }
+            .map_err(|e| format!("élément introuvable ({item_id}) : {e}"))?;
+        let parent = unsafe { values.GetStringValue(&WPD_OBJECT_PARENT_ID) }
+            .map(take)
+            .unwrap_or_default();
+        if parent.is_empty() {
+            return Ok(ROOT_ID.to_string());
+        }
+        Ok(parent)
     }
 
     pub fn delete(device_id: &str, item_id: &str) -> Result<String, String> {

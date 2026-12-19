@@ -3,9 +3,10 @@ import { state, on, emit, $, hydrateIcons, icon, toast, log, errText, invoke } f
 import {
   initPhone, selectedIds, setSelection, clearSelection, selectVisible, closePreview, goBack,
 } from './phone.js';
-import { initLocal, currentDestination } from './local.js';
+import { initLocal, currentDestination, selectAllDest, destCopy, destCut } from './local.js';
 import { copySelection, cutSelection, pasteToDest } from './transfer.js';
 import { checkUpdateAtStartup } from './update.js';
+import './view.js';
 
 // ---------- Thème Jour / Nuit (mémorisé) ----------
 function applyTheme(dark) {
@@ -24,6 +25,7 @@ function toggleTheme() {
 }
 
 function initTheme() {
+  // Clair par défaut : le mode nuit n'est activé que si l'utilisateur l'a choisi.
   applyTheme(localStorage.getItem('st-theme') === 'dark');
   $('theme-btn').addEventListener('click', toggleTheme);
 }
@@ -34,16 +36,13 @@ on('selection', (ids) => {
   $('phone-sel-count').textContent = text;
   $('phone-export').disabled = ids.length === 0;
   $('phone-delete').disabled = ids.length === 0;
-  $('cut-btn').disabled = ids.length === 0;
-  $('copy-btn').disabled = ids.length === 0;
+  $('phone-delete').textContent = ids.length ? `Supprimer du téléphone (${ids.length})` : 'Supprimer du téléphone';
 });
 
 function initActions() {
   $('phone-back').addEventListener('click', goBack);
   $('phone-export').addEventListener('click', () => emit('transfer-dest', selectedIds()));
   $('phone-delete').addEventListener('click', () => emit('delete-phone', selectedIds()));
-  $('cut-btn').addEventListener('click', () => cutSelection(selectedIds()));
-  $('copy-btn').addEventListener('click', () => copySelection(selectedIds()));
   on('busy', (busy) => {
     document.body.classList.toggle('is-busy', busy);
   });
@@ -63,7 +62,14 @@ on('progress', ({ label, done, total }) => {
 });
 
 // ---------- Raccourcis clavier ----------
+// Panneau actif : Ctrl+A, C et X agissent sur le panneau où l'on a cliqué en dernier.
+let activePanel = 'phone';
+
 function initKeys() {
+  document.addEventListener('pointerdown', (e) => {
+    if (e.target.closest('#dest-panel')) activePanel = 'dest';
+    else if (e.target.closest('#phone-panel')) activePanel = 'phone';
+  }, true);
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
       if (!$('preview').classList.contains('hidden')) closePreview();
@@ -75,11 +81,14 @@ function initKeys() {
       const key = e.key.toLowerCase();
       if (key === 'a') {
         e.preventDefault();
-        selectVisible();
+        if (activePanel === 'dest') selectAllDest();
+        else selectVisible();
       } else if (key === 'c') {
-        copySelection(selectedIds());
+        if (activePanel === 'dest') destCopy();
+        else copySelection(selectedIds());
       } else if (key === 'x') {
-        cutSelection(selectedIds());
+        if (activePanel === 'dest') destCut();
+        else cutSelection(selectedIds());
       } else if (key === 'v') {
         pasteToDest();
       }
@@ -148,6 +157,33 @@ function initSettings() {
   });
 }
 
+// ---------- Exécution automatique Windows (réglage désactivé par défaut) ----------
+function initAutoplay() {
+  const toggle = $('autoplay-toggle');
+  invoke('autoplay_status')
+    .then((s) => { toggle.checked = s.enabled; })
+    .catch((e) => log(`Exécution automatique : lecture impossible (${errText(e)})`, 'error'));
+  toggle.addEventListener('change', async () => {
+    try {
+      const s = await invoke('autoplay_set', { enabled: toggle.checked });
+      log(`Exécution automatique ${s.enabled ? 'désactivée pendant la session' : 'restaurée'}.`);
+    } catch (e) {
+      toggle.checked = !toggle.checked;
+      log(`Exécution automatique : échec (${errText(e)})`, 'error');
+    }
+  });
+  $('autoplay-restore').addEventListener('click', async () => {
+    try {
+      const text = await invoke('autoplay_restore');
+      toggle.checked = false;
+      log(text);
+      toast(text);
+    } catch (e) {
+      log(`Restauration impossible : ${errText(e)}`, 'error');
+    }
+  });
+}
+
 // ---------- Ouvrir le dossier de destination dans l'Explorateur ----------
 function initOpenDest() {
   $('dest-open').addEventListener('click', async () => {
@@ -183,6 +219,7 @@ window.addEventListener('DOMContentLoaded', () => {
   initLogs();
   initSettings();
   initOpenDest();
+  initAutoplay();
   initLocal();
   initPhone();
   $('preview-close').addEventListener('click', closePreview);

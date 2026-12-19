@@ -70,7 +70,8 @@ export async function checkUpdateAtStartup() {
     show(true);
     log(`Mise à jour disponible : ${info.version}.`);
   } catch (e) {
-    // Pas de réseau ou GitHub injoignable : on n'empêche pas l'utilisation.
-    log(`Vérification des mises à jour impossible : ${errText(e)}`, 'error');
+    // Pas de réseau, latest.json absent ou invalide, ou clé de signature absente :
+    // l'application reste utilisable et aucune erreur n'est écrite au démarrage.
+    console.info('Vérification des mises à jour ignorée :', errText(e));
   }
 }

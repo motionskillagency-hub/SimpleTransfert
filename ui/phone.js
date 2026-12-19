@@ -2,17 +2,36 @@
 // vignettes visibles uniquement (phone_thumb), aperçu à la demande, sélection solo et groupe,
 // lasso, clic droit, glisser-déposer. Contrat : CONTRACT.md.
 import {
-  state, emit, on, invoke, $, el, icon, log, errText, humanSize, isVideo, toast, convertSrc,
+  state, emit, on, invoke, $, el, icon, svg, log, errText, humanSize, isVideo, toast, convertSrc,
 } from './core.js';
 import { checkItems, isMarked, clearMarks as clearMarksCache } from './marks.js';
+import { fileType, fmtDate } from './view.js';
+import { setWpdSupport } from './panels.js';
+import { showCtxMenu, initCtxMenu } from './ctxmenu.js';
 
 const POLL_MS = 3000;
 const THUMB_PARALLEL = 2;
 const ROOT = '';                 // parent_id vide = racine de l'appareil
+const IMAGE_EXT_RE = /\.(jpe?g|png|gif|webp|bmp|heic)$/i;
+const DEFAULT_LABEL = 'Téléphone';
+let rootLabel = DEFAULT_LABEL;   // libellé de la racine, selon l'appareil détecté
+let readOnlyIos = false;         // iPhone/iPad (usb_status.apple) : WPD en lecture seule, pas d'envoi vers l'appareil
+
+// Image reconnue par le type MIME, ou à défaut par l'extension (le téléphone peut donner un type générique).
+function isImage(item) {
+  return item.mime.startsWith('image/') || IMAGE_EXT_RE.test(item.name);
+}
+
+// Type MIME utilisable dans une URL de données : un type image, sinon jpeg (le contenu est une image).
+function imgMime(item) {
+  return item.mime.startsWith('image/') ? item.mime : 'image/jpeg';
+}
 
 const tiles = new Map();         // id -> tuile HTML (dossier courant uniquement)
 const itemsById = new Map();     // id -> élément WPD (dossier courant)
 const queued = new Set();        // id dont la vignette est demandée
+const THUMB_CACHE_MAX = 200;     // nombre maximal de vignettes gardées en mémoire (le plus ancien sort)
+const thumbCache = new Map();    // clé device|id|taille|date -> data: URL, réutilisé entre les dossiers
 const thumbQueue = [];           // { id, device, gen }
 const crumbs = [{ id: ROOT, name: 'Téléphone' }];   // fil d'Ariane
 let thumbActive = 0;
@@ -39,6 +58,10 @@ export function initPhone() {
     const shown = [...itemsById.values()];
     if (shown.length) checkItems(shown).then(() => shown.forEach(refreshMark));
   });
+  // Après un envoi PC -> téléphone : le dossier affiché est relu (le fichier transféré apparaît).
+  on('phone-refresh', () => {
+    if (state.phone.device) openFolder(currentId(), currentName(), false);
+  });
   $('phone-select-all').addEventListener('click', () => setSelection(visibleIds(), true));
   $('phone-select-none').addEventListener('click', clearSelection);
   $('phone-sort').addEventListener('change', (e) => {
@@ -48,6 +71,7 @@ export function initPhone() {
   observer = new IntersectionObserver(onIntersect, { root: $('phone-body'), rootMargin: '200px' });
   initLasso();
   initContextMenu();
+  setupPhoneDrop();
   renderBreadcrumb();
   renderPhoneState('none');
   refreshUsb();
@@ -61,7 +85,9 @@ async function refreshUsb() {
   try {
     const st = await invoke('usb_status');
     const device = st.connected ? st : null;
+    setWpdSupport(device);
     renderBadge(device);
+    applyPanelHeader(device);
     const id = device ? device.device_id : null;
     if (id !== state.phone.device) {
       if (device) {
@@ -93,6 +119,40 @@ function renderBadge(device, custom) {
   $('usb-text').textContent = text;
 }
 
+// ---------- Libellé et icône du panneau selon le nom de l'appareil WPD ----------
+function deviceKind(name = '') {
+  if (/ssd|disque|disk|hdd|extreme/i.test(name)) return { label: 'SSD externe', icon: 'drive' };
+  if (/usb|clé|cle|flash|stick/i.test(name)) return { label: 'Clé USB', icon: 'drive' };
+  if (/\bsd\b|carte|card/i.test(name)) return { label: 'Carte SD', icon: 'memory' };
+  return { label: DEFAULT_LABEL, icon: 'phone' };
+}
+
+function applyPanelHeader(device) {
+  const kind = device ? deviceKind(device.name) : { label: DEFAULT_LABEL, icon: 'phone' };
+  rootLabel = kind.label;
+  readOnlyIos = Boolean(device && device.apple);
+  // Exposé à local.js (bouton « Copier vers le téléphone ») : même garde lecture seule iOS.
+  state.phone.readOnly = readOnlyIos;
+  $('phone-title').textContent = kind.label;
+  const statusEl = $('phone-status');
+  if (!device) {
+    statusEl.textContent = '';
+  } else {
+    const nodes = [document.createTextNode(device.name || '')];
+    if (readOnlyIos) {
+      // Indicateur discret : iOS n'accepte pas l'écriture WPD (copie PC -> appareil refusée).
+      nodes.push(el('span', {
+        class: 'ios-readonly',
+        title: 'iOS expose le téléphone en lecture seule : la copie depuis l’iPhone fonctionne, l’envoi vers l’iPhone non.',
+        text: ' · Lecture seule iOS',
+      }));
+    }
+    statusEl.replaceChildren(...nodes);
+  }
+  const box = document.querySelector('#phone-panel .panel-icon');
+  if (box) box.innerHTML = svg(kind.icon);
+}
+
 // ---------- Navigation dossier par dossier ----------
 function currentId() {
   return crumbs[crumbs.length - 1].id;
@@ -104,9 +164,9 @@ function currentName() {
 
 function openRoot(device) {
   crumbs.length = 0;
-  crumbs.push({ id: ROOT, name: 'Téléphone' });
+  crumbs.push({ id: ROOT, name: rootLabel });
   state.phone.device = device;
-  openFolder(ROOT, 'Téléphone', true);
+  openFolder(ROOT, rootLabel, true);
 }
 
 // Charge le contenu d'un seul dossier (un niveau), à la demande.
@@ -114,9 +174,11 @@ export async function openFolder(id, name, resetCrumbs) {
   const gen = ++loadGen;
   const device = state.phone.device;
   if (!device) return;
+  // Tant que la liste n'est pas reçue, aucun envoi ne doit viser un dossier incertain.
+  state.phone.currentId = null;
   if (resetCrumbs) {
     crumbs.length = 0;
-    crumbs.push({ id: ROOT, name: 'Téléphone' });
+    crumbs.push({ id: ROOT, name: rootLabel });
   }
   resetView();
   renderBreadcrumb();
@@ -125,6 +187,7 @@ export async function openFolder(id, name, resetCrumbs) {
   try {
     const items = await invoke('wpd_list', { deviceId: device, parentId: id });
     if (gen !== loadGen) return;
+    state.phone.currentId = id;
     items.forEach(addPhoneItem);
     // Repères doublon : vérifiés pour le dossier affiché, sans bloquer l'affichage.
     checkItems(items).then(() => {
@@ -136,6 +199,7 @@ export async function openFolder(id, name, resetCrumbs) {
     log(`${count} élément(s) dans « ${name} ».`, 'ok');
   } catch (e) {
     if (gen !== loadGen) return;
+    state.phone.currentId = null;
     renderPhoneState('error', errText(e));
     status('Lecture du dossier impossible.');
     log(`Lecture du dossier « ${name} » impossible : ${errText(e)}`, 'error');
@@ -189,6 +253,8 @@ function resetView() {
   itemsById.clear();
   queued.clear();
   thumbQueue.length = 0;
+  // Les tuiles de l'ancien dossier ne sont plus observées ; le cache de vignettes est conservé.
+  observer.disconnect();
   $('phone-grid').replaceChildren();
   $('phone-count').textContent = '';
   emit('selection', []);
@@ -197,6 +263,7 @@ function resetView() {
 function clearPhone() {
   loadGen++;
   state.phone.device = null;
+  state.phone.currentId = null;
   crumbs.length = 0;
   crumbs.push({ id: ROOT, name: 'Téléphone' });
   resetView();
@@ -221,7 +288,12 @@ function addPhoneItem(item) {
   const tile = makeTile(item);
   tiles.set(item.id, tile);
   $('phone-grid').append(tile);
-  if (!item.is_dir && item.mime.startsWith('image/')) observer.observe(tile);
+  if (!item.is_dir && isImage(item)) {
+    // Vignette déjà connue : affichée tout de suite, aucun appel phone_thumb.
+    const cached = thumbCache.get(thumbKey(item));
+    if (cached) paintThumb(item.id, cached);
+    else observer.observe(tile);
+  }
   $('phone-empty').classList.add('hidden');
   applySort();
   updateCount();
@@ -271,7 +343,7 @@ function applySort() {
 function makeTile(item) {
   const folder = item.is_dir;
   const video = isVideo(item.name);
-  const thumb = folder ? icon('folder') : icon(video ? 'video' : (item.mime.startsWith('image/') ? 'image' : 'file'));
+  const thumb = folder ? icon('folder') : icon(video ? 'video' : (isImage(item) ? 'image' : 'file'));
   const children = [el('div', { class: 'thumb' }, thumb)];
   if (!folder) {
     children.push(
@@ -304,7 +376,9 @@ function makeTile(item) {
       'div',
       { class: 'tile-foot' },
       el('span', { class: 'tile-name', text: item.name }),
-      el('span', { class: 'tile-size', text: folder ? 'Dossier' : humanSize(item.size) }),
+      el('span', { class: 'tile-size', 'data-type': fileType(item.name, folder), text: folder ? 'Dossier' : humanSize(item.size) }),
+      el('span', { class: 'tile-col', text: fileType(item.name, folder) }),
+      el('span', { class: 'tile-col', text: fmtDate(item.date) }),
     ),
   );
   const tile = el(
@@ -434,13 +508,32 @@ function onIntersect(entries) {
   }
 }
 
+// Clé de cache : appareil, identifiant WPD, taille et date (une modification du fichier invalide la vignette).
+function thumbKey(item) {
+  return `${state.phone.device}|${item.id}|${item.size}|${item.date}`;
+}
+
+function cacheThumb(key, url) {
+  if (thumbCache.has(key)) thumbCache.delete(key);
+  thumbCache.set(key, url);
+  while (thumbCache.size > THUMB_CACHE_MAX) {
+    thumbCache.delete(thumbCache.keys().next().value);
+  }
+}
+
 function enqueueThumb(id) {
   const item = itemsById.get(id);
   if (!item || item.is_dir) return;
-  if (!item.mime.startsWith('image/') && !item.mime.startsWith('video/')) return;
-  if (state.phone.thumbs.has(id) || queued.has(id) || failedThumbs.has(id)) return;
+  if (!isImage(item) && !item.mime.startsWith('video/')) return;
+  const key = thumbKey(item);
+  const cached = thumbCache.get(key);
+  if (cached) {
+    paintThumb(id, cached);
+    return;
+  }
+  if (queued.has(id) || failedThumbs.has(id)) return;
   queued.add(id);
-  thumbQueue.push({ id, device: state.phone.device, gen: loadGen });
+  thumbQueue.push({ id, key, device: state.phone.device, gen: loadGen });
   pumpThumbs();
 }
 
@@ -456,7 +549,7 @@ function pumpThumbs() {
 }
 
 // Si phone_thumb renvoie null ou échoue, l'icône image reste affichée, sans message bloquant.
-async function loadThumb({ id, device, gen }) {
+async function loadThumb({ id, key, device, gen }) {
   try {
     const base64 = await invoke('phone_thumb', { deviceId: device, itemId: id });
     if (gen !== loadGen) return;
@@ -465,8 +558,8 @@ async function loadThumb({ id, device, gen }) {
       return;
     }
     const item = itemsById.get(id);
-    const url = `data:${item ? item.mime : 'image/jpeg'};base64,${base64}`;
-    state.phone.thumbs.set(id, url);
+    const url = `data:${item ? imgMime(item) : 'image/jpeg'};base64,${base64}`;
+    cacheThumb(key, url);
     paintThumb(id, url);
   } catch (e) {
     if (gen !== loadGen) return;
@@ -546,18 +639,19 @@ async function openPreview(item) {
     }
     return;
   }
-  if (!item.mime.startsWith('image/')) {
+  if (!isImage(item)) {
     media.replaceChildren(el('p', { class: 'muted', text: 'Aperçu indisponible pour ce type de fichier.' }));
     return;
   }
   try {
-    const base64 = await invoke('phone_thumb', { deviceId: state.phone.device, itemId: item.id });
+    // Œil : aperçu grand format demandé à la demande (full), indépendant des vignettes en échec.
+    const base64 = await invoke('phone_thumb', { deviceId: state.phone.device, itemId: item.id, full: true });
     if (gen !== loadGen || overlay.classList.contains('hidden')) return;
     if (base64 === null || base64 === undefined) {
       media.replaceChildren(el('p', { class: 'muted', text: 'Aperçu indisponible pour ce fichier.' }));
       return;
     }
-    media.replaceChildren(el('img', { src: `data:${item.mime};base64,${base64}`, alt: item.name }));
+    media.replaceChildren(el('img', { src: `data:${imgMime(item)};base64,${base64}`, alt: item.name }));
   } catch (e) {
     // Pas de journal par clic : la cause est déjà regroupée par noteThumbFailure.
     media.replaceChildren(el('p', { class: 'muted', text: 'Aperçu indisponible pour ce fichier.' }));
@@ -664,9 +758,9 @@ function initLasso() {
   });
 }
 
-// ---------- Clic droit : « Copier vers la destination » ----------
+// ---------- Clic droit : Copier, Renommer, Supprimer (copie et suppression via les commandes existantes) ----------
 function initContextMenu() {
-  const menu = $('ctx-menu');
+  initCtxMenu();
   $('phone-grid').addEventListener('contextmenu', (e) => {
     const tile = e.target.closest('.tile');
     if (!tile) return;
@@ -677,20 +771,31 @@ function initContextMenu() {
       setSelection([id], true);
     }
     if (!state.phone.selected.size) return;
-    menu.style.left = `${e.clientX}px`;
-    menu.style.top = `${e.clientY}px`;
-    menu.classList.remove('hidden');
+    const single = state.phone.selected.size === 1 ? itemsById.get(id) : null;
+    const entries = [
+      ['Copier vers la destination', () => emit('transfer-dest', selectedIds())],
+      ['Supprimer du téléphone', () => emit('delete-phone', selectedIds())],
+    ];
+    if (single) {
+      entries.splice(1, 0, ['Renommer…', () => renameItem(single)]);
+    }
+    showCtxMenu(e.clientX, e.clientY, entries);
   });
-  $('ctx-copy-dest').addEventListener('click', () => {
-    menu.classList.add('hidden');
-    emit('transfer-dest', selectedIds());
-  });
-  document.addEventListener('click', (e) => {
-    if (!menu.contains(e.target)) menu.classList.add('hidden');
-  });
-  document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') menu.classList.add('hidden');
-  });
+}
+
+// Renommage d'un élément du téléphone (commande phone_rename). Refus ou collision affichés tels quels.
+async function renameItem(item) {
+  const name = window.prompt('Nouveau nom :', item.name);
+  if (!name || !name.trim() || name.trim() === item.name) return;
+  try {
+    await invoke('phone_rename', { deviceId: state.phone.device, itemId: item.id, newName: name.trim() });
+    toast(`Renommé : ${name.trim()}`);
+    log(`Renommé sur le téléphone : ${item.name} → ${name.trim()}`, 'ok');
+    emit('phone-refresh', null);
+  } catch (e) {
+    toast('Renommage refusé. Voir le journal.');
+    log(`Renommage impossible : ${errText(e)}`, 'error');
+  }
 }
 
 // ---------- Recherche dans le dossier courant ----------
@@ -703,6 +808,40 @@ export function filterPhone(query) {
 }
 
 // ---------- Glisser-déposer vers la destination (fichiers et dossiers, sélection multiple) ----------
+// Glisser-déposer PC -> téléphone : copie seulement, dans le dossier affiché (jamais en racine).
+function setupPhoneDrop() {
+  const panel = $('phone-panel');
+  const canDrop = () => {
+    const id = state.phone.currentId;
+    return Boolean(state.phone.device) && Boolean(id) && id !== 'DEVICE';
+  };
+  // dragenter est requis pour que le dépôt soit accepté par la webview ; dragover règle l'effet « copie ».
+  const accept = (e) => {
+    if (!state.drag || state.drag.source !== 'dest' || !canDrop()) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'copy';
+    panel.classList.add('drop-over');
+  };
+  panel.addEventListener('dragenter', accept);
+  panel.addEventListener('dragover', accept);
+  panel.addEventListener('dragleave', (e) => {
+    if (!panel.contains(e.relatedTarget)) panel.classList.remove('drop-over');
+  });
+  panel.addEventListener('drop', (e) => {
+    e.preventDefault();
+    panel.classList.remove('drop-over');
+    const drag = state.drag;
+    state.drag = null;
+    if (!drag || drag.source !== 'dest' || !canDrop()) return;
+    if (readOnlyIos) {
+      toast('iPhone en lecture seule : impossible d’y copier des fichiers. Utilisez la copie depuis l’iPhone vers le PC.');
+      log('Envoi refusé : appareil Apple en lecture seule (iOS).', 'error');
+      return;
+    }
+    emit('transfer-phone', drag.ids);
+  });
+}
+
 function startDrag(e, id) {
   if (!state.phone.selected.has(id)) {
     clearSelection(true);

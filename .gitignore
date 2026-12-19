@@ -2,6 +2,21 @@
 target/
 src-tauri/target/
 src-tauri/gen/schemas/*.tmp
+src-tauri/WixTools/
+
+# Bundles et installateurs générés (évite de commiter les .exe / .msi / .sig)
+*.msi
+*.exe
+*.sig
+*.zip
+*.tar.gz
+*.AppImage
+*.dmg
+
+# Dépendances / caches Node (si présents plus tard)
+node_modules/
+dist/
+.tauri/
 
 # Fichiers temporaires et journaux
 *.log
@@ -15,14 +30,18 @@ Desktop.ini
 # Secrets et configuration locale
 .env
 .env.*
+!.env.example
 *.pem
 *.key
 *.pfx
 *.p12
+*.pub.local
 secrets.*
 credentials.*
 .cargo/credentials*
+*.tauri.key
 
 # Éditeurs
 .vscode/
 .idea/
+*.sublime-*
