@@ -1,6 +1,6 @@
 [package]
 name = "simple-transfert"
-version = "0.2.0"
+version = "0.2.1"
 description = "SimpleTransfert : transfert de fichiers simple entre tÃ©lÃ©phone et ordinateur"
 authors = ["SimpleTransfert"]
 edition = "2021"
@@ -25,6 +25,12 @@ windows = { version = "0.62", features = [
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
     "Win32_System_Variant",
+    "Win32_Foundation",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_Ioctl",
+    "Win32_Devices_DeviceAndDriverInstallation",
+    "Win32_Security",
 ] }
 
 [profile.release]
