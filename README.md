@@ -1,25 +1,39 @@
 # SimpleTransfert
 
-SimpleTransfert est une application Windows qui transfère photos, vidéos et documents entre un téléphone connecté en USB et votre PC, un disque dur externe ou une clé USB. Elle fonctionne entièrement en local.
+Utilitaire Windows natif (Tauri v2, Rust, HTML/CSS/JavaScript sans framework) pour transférer photos, vidéos et documents entre un smartphone (WPD/MTP) et un disque local ou externe, avec éjection sécurisée des SSD et clés USB. Fonctionne entièrement en local.
 
 **Télécharger** : [Releases](https://github.com/motionskillagency-hub/SimpleTransfert/releases)
 
 ![Aperçu de SimpleTransfert](docs/capture-accueil-v2.png)
 
+## Fonctionnement
+
+- **Double panneau** : source à gauche, destination à droite. Chaque volume est affiché sous la forme `Nom (Lettre:)`, sans doublon entre la vue WPD et la vue disque.
+- **Basculement automatique vers les appareils WPD** : un téléphone détecté est proposé dans le sélecteur de gauche et sa racine est chargée directement, sans passer par le clic droit → Actualiser.
+- **Garde système ciblée sur `C:\`** : la racine de `C:\` et les dossiers système protégés (`Windows`, `Program Files`, `Program Files (x86)`, `ProgramData`, `System Volume Information`, `$Recycle.Bin`, `Recovery`, `PerfLogs`, `inetpub`) ne peuvent être ni copiés ni supprimés. Les sous-dossiers utilisateur restent accessibles en lecture et en copie.
+- **Fichiers verrouillés Windows** : `NTUSER.DAT*`, `pagefile.sys`, `swapfile.sys`, `hiberfil.sys` et `DumpStack*` sont exclus automatiquement. Les erreurs `os error 32` (fichier verrouillé) sont ignorées silencieusement dans les aperçus et les miniatures.
+- **Éjection** : les volumes avec lettre (clés USB, SSD) s'éjectent par Windows (`CM_Request_Device_EjectW`) avec vérification de disparition du lecteur. Un téléphone, sans lettre de lecteur, se débranche simplement une fois les transferts terminés.
+- **Journal d'activité** : chaque transfert, erreur et action importante est consigné.
+
 ## Nouveautés de la version 0.2.0
 
-- **Lecture seule iOS** : un iPhone ou iPad exposé en lecture seule est signalé par un badge « Lecture seule iOS ». Le bouton « Copier vers le téléphone », le glisser-déposer vers l'appareil et l'envoi sont bloqués avec un message explicite, au lieu d'échouer en silence.
+- **Lecture seule iOS** : un iPhone ou iPad exposé en lecture seule est signalé par un badge « Lecture seule iOS ». Le bouton « Copier vers le téléphone », le glisser-déposer vers l'appareil et l'envoi sont bloqués avec un message explicite.
 - **Intégrité des fichiers** : la copie utilise en priorité le nom d'origine (`WPD_OBJECT_ORIGINAL_FILE_NAME`) afin de conserver l'extension. Si l'extension manque, elle est déduite des premiers octets du fichier, avec détection HEIC/HEIF (`ftyp` heic, heix, mif1) en plus de JPEG, PNG, GIF, WEBP et BMP.
-- **Exécution automatique Windows (session)** : une option désactive l'Exécution automatique pendant la session (`DisableAutoplay`). La valeur d'origine est sauvegardée dans `autoplay-backup.json`, restaurée à la fermeture de l'application, et restaurée au démarrage suivant si l'application s'est arrêtée brutalement. Un bouton « Restaurer Exécution automatique » permet de rétablir la valeur à tout moment.
+- **Exécution automatique Windows (session)** : une option désactive l'Exécution automatique pendant la session (`DisableAutoplay`). La valeur d'origine est sauvegardée dans `autoplay-backup.json`, restaurée à la fermeture de l'application, et restaurée au démarrage suivant si l'application s'est arrêtée brutalement. Un bouton « Restaurer Exécution automatique » permet de la rétablir à tout moment.
 
 ## Fonctions principales
 
-- **Aperçu vidéo** : un clic sur l'œil lance la lecture. La vidéo est copiée temporairement, puis supprimée dès la fermeture de l'aperçu. Le dossier temporaire est aussi purgé au démarrage et à la fermeture de l'application.
-- **Miniatures vidéo** : les miniatures fournies par le téléphone (WPD) sont affichées. Si le téléphone n'en fournit pas, un pictogramme vidéo sert de repli.
+- **Aperçu vidéo** : un clic sur l'œil lance la lecture. La vidéo est copiée temporairement, puis supprimée à la fermeture de l'aperçu. Le dossier temporaire est purgé au démarrage et à la fermeture.
+- **Miniatures** : les miniatures fournies par le téléphone (WPD) sont affichées ; à défaut, un pictogramme sert de repli.
 - **Tri par date** : « Plus récent » et « Plus ancien » utilisent la date de prise de vue, ou à défaut la date de création ou de modification.
-- **Repères de doublons** : une petite carte mémoire verte signale un fichier déjà transféré ou déjà présent dans le dossier de destination. Avant une copie, vous choisissez d'ignorer les doublons ou de tout copier.
-- **Journal d'activité** : chaque transfert, erreur et action importante est consigné dans le journal, sans messages répétitifs.
+- **Repères de doublons** : une carte mémoire verte signale un fichier déjà transféré ou déjà présent dans la destination. Avant une copie, vous choisissez d'ignorer les doublons ou de tout copier.
 - **100 % local** : aucun serveur externe, aucune télémétrie. Les vérifications de mise à jour interrogent seulement GitHub Releases.
+
+## Limitations connues
+
+- L'envoi depuis le panneau de droite vers un disque local affiché à gauche n'est pas encore disponible ; il est prévu pour une prochaine mise à jour.
+- Le comportement avec iPhone et iPad (lecture seule, copie HEIC) reste à confirmer sur appareil réel.
+- L'exécutable portable `simple-transfert.exe` ne se met pas à jour seul.
 
 ## Installation (Windows 10 et 11)
 
@@ -31,7 +45,7 @@ Les fichiers de la version 0.2.0 sont disponibles sur la page [Releases](https:/
 
 1. Téléchargez l'installateur ou l'exécutable portable.
 2. Lancez-le et suivez les étapes.
-3. Pour utiliser un téléphone, branchez-le en USB, déverrouillez-le et choisissez « Transfert de fichiers » (MTP). Pour un iPhone ou un iPad, déverrouillez-le et approuvez l'ordinateur ; l'accès peut être en lecture seule (voir ci-dessus).
+3. Pour un téléphone Android, branchez-le en USB, déverrouillez-le et choisissez « Transfert de fichiers » (MTP). Pour un iPhone ou un iPad, déverrouillez-le et approuvez l'ordinateur ; l'accès peut être en lecture seule.
 
 ## Compilation (Tauri v2)
 
@@ -42,11 +56,17 @@ cargo tauri dev        # lancement en développement
 cargo tauri build      # génération de l'exécutable et des installateurs
 ```
 
-Le script `release.ps1` (ou `build-release.cmd`) met à jour la version et lance le build.
+Le script `scripts/build-test.ps1` compile l'exécutable sans installateurs. Le script `release.ps1` (ou `build-release.cmd`) met à jour la version et lance le build de publication.
+
+## Mise à jour
+
+Au démarrage, l'application vérifie les Releases GitHub. Si une version est disponible, une fenêtre propose de l'installer (Oui / Non / Plus tard).
+
+L'installation automatique est prévue pour les installateurs NSIS et MSI. L'exécutable portable ne se met pas à jour seul : téléchargez la nouvelle version à la main.
 
 ## Statut
 
-Le comportement avec iPhone et iPad (lecture seule, copie HEIC) reste à confirmer sur appareil réel.
+Version 0.2.0. Le comportement avec iPhone et iPad (lecture seule, copie HEIC) reste à confirmer sur appareil réel.
 
 ## Licence
 

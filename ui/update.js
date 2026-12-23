@@ -1,7 +1,16 @@
-// Mise à jour au démarrage : vérification GitHub Releases, choix Oui / Non / Plus tard, installation avec barre bleue.
-import { $, invoke, on, emit, errText, log } from './core.js';
+// Mise à jour : vérification silencieuse quelques secondes après l'ouverture, modale de proposition
+// (Oui / Non / Plus tard) seulement si une version est disponible, et cloche de notifications.
+import { $, invoke, errText, log } from './core.js';
 
 const { listen } = window.__TAURI__ ? window.__TAURI__.event : { listen: null };
+
+// Délai avant la vérification silencieuse, pour ne pas gêner le premier affichage.
+const CHECK_DELAY_MS = 5000;
+
+// Notifications de mise à jour, en mémoire (perdues au redémarrage de l'application).
+const notifications = [];
+let pendingInfo = null; // version disponible, en attente de réponse de l'utilisateur
+let installing = false; // garde anti-doublon pendant le téléchargement
 
 function show(open) {
   $('update').classList.toggle('hidden', !open);
@@ -33,21 +42,94 @@ function listenProgress() {
   listen('update-progress', (event) => setProgress(event.payload));
 }
 
+// ---------- Cloche de notifications ----------
+function addNotification(kind, title, text) {
+  notifications.unshift({ kind, title, text, at: new Date() });
+  while (notifications.length > 20) notifications.pop();
+  renderBell();
+}
+
+function renderBell() {
+  const count = notifications.length;
+  $('notif-badge').classList.toggle('hidden', count === 0);
+  $('notif-btn').setAttribute('aria-label', count ? `Notifications (${count})` : 'Notifications');
+  renderNotifMenu();
+}
+
+function renderNotifMenu() {
+  const menu = $('notif-menu');
+  menu.replaceChildren();
+  if (!notifications.length) {
+    const empty = document.createElement('p');
+    empty.className = 'notif-empty';
+    empty.textContent = 'Aucune notification.';
+    menu.append(empty);
+    return;
+  }
+  for (const n of notifications) {
+    const item = document.createElement('button');
+    item.type = 'button';
+    item.className = 'notif-item';
+    item.setAttribute('role', 'menuitem');
+    const title = document.createElement('strong');
+    title.textContent = n.title;
+    const text = document.createElement('span');
+    text.textContent = n.text;
+    item.append(title, text);
+    // Rouvre la fenêtre de proposition tant qu'une mise à jour attend une réponse.
+    if (n.kind === 'update' && pendingInfo) {
+      item.addEventListener('click', () => {
+        toggleNotifMenu(false);
+        openProposal();
+      });
+    }
+    menu.append(item);
+  }
+}
+
+function toggleNotifMenu(open) {
+  $('notif-menu').classList.toggle('hidden', !open);
+  $('notif-btn').setAttribute('aria-expanded', String(open));
+}
+
+function initBell() {
+  $('notif-btn').addEventListener('click', (e) => {
+    e.stopPropagation();
+    toggleNotifMenu($('notif-menu').classList.contains('hidden'));
+  });
+  document.addEventListener('click', (e) => {
+    if (!e.target.closest('.notif-wrap')) toggleNotifMenu(false);
+  });
+  renderBell();
+}
+
+// ---------- Modale de proposition ----------
+function openProposal() {
+  if (!pendingInfo || installing) return;
+  $('update-text').textContent =
+    `Version ${pendingInfo.version} disponible (installée : ${pendingInfo.current}). Voulez-vous l’installer maintenant ?`;
+  setBusy(false);
+  show(true);
+}
+
 async function install() {
+  if (installing) return; // évite un second téléchargement en cas de double clic
+  installing = true;
   setBusy(true);
   setProgress(null);
   log('Mise à jour : téléchargement lancé.');
   try {
     await invoke('install_update');
   } catch (e) {
+    installing = false;
     setBusy(false);
     $('update-text').textContent = `La mise à jour a échoué : ${errText(e)}`;
     log(`Mise à jour échouée : ${errText(e)}`, 'error');
+    addNotification('error', 'Mise à jour échouée', errText(e));
   }
 }
 
-// Vérifie au démarrage. Renvoie true si une mise à jour bloque l'application.
-export async function checkUpdateAtStartup() {
+function initProposalButtons() {
   listenProgress();
   $('update-yes').addEventListener('click', install);
   $('update-no').addEventListener('click', () => {
@@ -58,20 +140,29 @@ export async function checkUpdateAtStartup() {
     show(false);
     log('Mise à jour reportée au prochain lancement.');
   });
+}
+
+// Vérification silencieuse : aucune popup ni erreur visible en cas d'échec (réseau, manifeste absent, clé absente).
+async function silentCheck() {
   try {
     const info = await invoke('check_update');
     if (!info) {
       log('Application à jour.');
       return;
     }
-    $('update-text').textContent =
-      `Version ${info.version} disponible (installée : ${info.current}). Voulez-vous l’installer maintenant ?`;
-    setBusy(false);
-    show(true);
+    pendingInfo = info;
+    addNotification('update', `Mise à jour ${info.version} disponible`, `Installée : ${info.current}. Cliquer pour l’installer.`);
     log(`Mise à jour disponible : ${info.version}.`);
+    openProposal();
   } catch (e) {
-    // Pas de réseau, latest.json absent ou invalide, ou clé de signature absente :
-    // l'application reste utilisable et aucune erreur n'est écrite au démarrage.
+    // Rien d'affiché : l'application reste utilisable et le détail part dans la console.
     console.info('Vérification des mises à jour ignorée :', errText(e));
   }
+}
+
+// Point d'entrée appelé par app.js : la vérification part après un court délai.
+export function checkUpdateAtStartup() {
+  initProposalButtons();
+  initBell();
+  setTimeout(silentCheck, CHECK_DELAY_MS);
 }

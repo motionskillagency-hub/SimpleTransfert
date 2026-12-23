@@ -1,11 +1,13 @@
 // Panneau Destination : dossier PC, clé USB, disque ou SSD externe. Liste réelle via list_dir.
 // Sélection simple et multiple (clic, Ctrl, Maj, Ctrl+A), comme le panneau Téléphone.
-import { state, on, emit, invoke, $, el, icon, log, errText, humanSize, formatDate, toast, askConfirm } from './core.js';
+import { state, on, emit, invoke, $, el, icon, log, errText, humanSize, formatDate, toast, askConfirm, progress, progressEnd, copyLabel, genitif, locatif, phoneLabel, setSelCount } from './core.js';
 import { fileType } from './view.js';
-import { loadLocalSupports, panels } from './panels.js';
+import { setEjectState, ejectSupport } from './eject.js';
+import { loadLocalSupports, panels, registry } from './panels.js';
 import { showCtxMenu, initCtxMenu } from './ctxmenu.js';
 
 let homePath = '';
+let systemDrive = '';   // lettre du lecteur système, lue une fois au démarrage
 let items = [];        // éléments affichés, dans l'ordre d'affichage
 let rows = [];         // lignes DOM, même index que items
 let sel = new Set();   // chemins sélectionnés
@@ -22,6 +24,7 @@ export async function initLocal() {
   $('dest-sort').addEventListener('change', onSortChange);
   $('dest-delete').addEventListener('click', destDelete);
   $('dest-export').addEventListener('click', destToPhone);
+  $('dest-eject').addEventListener('click', ejectDest);
   setupDrop();
   setupDestContextMenu();
   updateButtons();
@@ -32,10 +35,13 @@ export async function initLocal() {
 
   try {
     homePath = await invoke('home_dir');
+    systemDrive = (homePath.match(/^([A-Za-z]):/) || [])[1]?.toUpperCase() || '';
   } catch (e) {
     log(`Dossier personnel introuvable : ${errText(e)}`, 'error');
   }
   await loadDrives();
+  // Relecture périodique : un SSD ou une clé branchée après le lancement apparaît sans redémarrer.
+  setInterval(loadDrives, DRIVES_POLL_MS);
   // Aucune destination choisie au démarrage : le panneau reste vide tant que l'utilisateur n'a pas choisi.
   showIdle();
 }
@@ -60,18 +66,53 @@ function showIdle() {
 }
 
 // ---------- Supports (disques, clés USB, disques externes) ----------
+const DRIVES_POLL_MS = 3000;   // un support branché ou débranché est vu sans relancer l'application
+let drivesKey = '';            // empreinte de la liste affichée (le menu n'est pas reconstruit inutilement)
+let drivesBusy = false;
+let drivesError = '';
+
+// Lettre de lecteur en majuscules (« E: »), ou chaîne vide.
+function letterOf(path) {
+  return ((path || '').match(/^[A-Za-z]:/) || [''])[0].toUpperCase();
+}
+
 async function loadDrives() {
+  if (drivesBusy) return;
+  drivesBusy = true;
   const select = $('dest-drives');
+  const before = new Set(registry.local.map((d) => letterOf(d.path)));
   try {
     // Liste de supports partagée (registre commun) : aucun libellé figé.
     const drives = await loadLocalSupports();
-    select.replaceChildren(
-      ...drives.map((d) => el('option', { value: d.path, text: d.label })),
-    );
-    select.disabled = drives.length === 0;
+    drivesError = '';
+    const key = drives.map((d) => `${d.path}=${d.label}`).join('|');
+    if (key !== drivesKey) {
+      drivesKey = key;
+      const keep = select.value;
+      select.replaceChildren(...drives.map((d) => el('option', { value: d.path, text: d.label })));
+      select.disabled = drives.length === 0;
+      if (keep && [...select.options].some((o) => o.value === keep)) select.value = keep;
+    }
+    // Le volume affiché vient d'être débranché : la destination est remise à zéro.
+    const shown = letterOf(state.dest);
+    const after = new Set(drives.map((d) => letterOf(d.path)));
+    if (shown && before.has(shown) && !after.has(shown)) {
+      showIdle();
+      toast('Le support affiché a été débranché.');
+      log(`Support débranché (${shown}) : destination remise à zéro.`);
+    }
+    if (state.dest) syncDriveSelect(state.dest);
+    // Libellé et état du bouton Éjecter recalculés avec la liste à jour.
+    updateButtons();
   } catch (e) {
-    select.replaceChildren();
-    log(`Supports indisponibles : ${errText(e)}`, 'error');
+    const msg = errText(e);
+    // Erreur répétée à chaque passe : journalisée une seule fois.
+    if (msg !== drivesError) {
+      drivesError = msg;
+      log(`Supports indisponibles : ${msg}`, 'error');
+    }
+  } finally {
+    drivesBusy = false;
   }
 }
 
@@ -79,6 +120,89 @@ function syncDriveSelect(path) {
   const select = $('dest-drives');
   const match = [...select.options].find((o) => path.toUpperCase().startsWith(o.value.toUpperCase()));
   if (match) select.value = match.value;
+}
+
+// Support contenant le dossier affiché à droite : le plus long chemin de support qui préfixe la destination.
+// Renvoie le libellé complet avec son article (« le PC », « le SSD externe », « la clé USB »).
+// Nom brut du support affiché à droite (« PC » si aucun support ne correspond).
+export function destLabel() {
+  const path = (state.dest || '').toUpperCase();
+  const match = path && registry.local
+    .filter((d) => path.startsWith(d.path.toUpperCase()))
+    .sort((a, b) => b.path.length - a.path.length)[0];
+  return match ? match.label : 'PC';
+}
+
+// Titre en gras du panneau Destination : « PC portable » pour le lecteur système, sinon le support affiché.
+export function destTitle() {
+  const path = state.dest || '';
+  if (!path) return 'Destination';
+  const letter = letterOf(path);
+  if (letter && letter[0] === (systemDrive || 'C')) return 'PC portable';
+  const match = registry.local
+    .filter((d) => path.toUpperCase().startsWith(d.path.toUpperCase()))
+    .sort((a, b) => b.path.length - a.path.length)[0];
+  return match ? match.label : 'Destination';
+}
+
+function destSupport() {
+  return genitif(destLabel());
+}
+
+// ---------- Éjection du support affiché à droite ----------
+// Seuls les volumes (lettre de lecteur) sont éjectables. Le PC (dossier de l'ordinateur) ne l'est pas.
+function currentVolume() {
+  const path = state.dest || '';
+  const match = path.match(/^([A-Za-z]):\\/);
+  return match ? `${match[1].toUpperCase()}:\\` : null;
+}
+
+// Nom du support du volume (registre), ou « Disque X: » tant qu'il n'est pas listé.
+function volumeLabel(volume) {
+  const found = registry.local.find((d) => letterOf(d.path) === letterOf(volume));
+  return found ? found.label : `Disque ${letterOf(volume)}`;
+}
+
+function updateEjectButton() {
+  const btn = $('dest-eject');
+  if (!btn) return;
+  const volume = currentVolume();
+  // Le lecteur système (lettre de %SystemDrive%) n'est jamais proposé à l'éjection.
+  const isRemovable = volume && volume[0] !== (systemDrive || 'C');
+  if (volume && isRemovable) {
+    const label = volumeLabel(volume);
+    const article = /^(clé|carte)/i.test(label) ? 'la' : 'le';
+    setEjectState(btn, 'ready', `Éjecter ${article} ${label} (${letterOf(volume)})`);
+  } else {
+    setEjectState(btn, 'off', volume ? 'Le disque système ne peut pas être éjecté' : 'Aucun support externe affiché');
+  }
+}
+
+function ejectDest() {
+  // Garde : aucune éjection pendant un transfert ou une suppression (le support peut être source ou destination).
+  if (state.transferBusy) {
+    toast('Éjection impossible : un transfert est en cours.');
+    log('Éjection refusée : un transfert ou une suppression est en cours.', 'error');
+    return;
+  }
+  const volume = currentVolume();
+  if (!volume) return;
+  // Garde : la lettre envoyée à eject_drive doit être celle de l'option réellement choisie dans le menu.
+  const picked = letterOf($('dest-drives').value);
+  if (picked !== letterOf(volume)) {
+    toast('Éjection annulée : le support choisi ne correspond pas au dossier affiché.');
+    log(`Éjection annulée : le menu indique ${picked || 'aucun support'}, le dossier affiché est sur ${letterOf(volume)}.`, 'error');
+    return;
+  }
+  ejectSupport($('dest-eject'), {
+    path: volume,
+    label: destLabel(),
+    onDone: () => {
+      // Le volume a disparu : le dossier affiché n'est plus accessible.
+      showIdle();
+      loadDrives();
+    },
+  });
 }
 
 // ---------- Navigation ----------
@@ -104,6 +228,7 @@ export async function navigate(path, silent = false) {
   renderList(list);
   // La destination a changé : les repères « déjà présent » sont recalculés pour ce dossier.
   emit('dest-changed', path);
+  updateButtons();
   if (!silent) log(`Destination : ${path}`);
 }
 
@@ -237,9 +362,9 @@ function renderList(list, keepSelection = false) {
 function makeRow(item, index) {
   const row = el(
     'li',
-    { class: item.is_dir ? 'row row-dir' : 'row', title: item.path },
+    { class: item.is_dir ? 'row row-dir' : 'row', title: item.name },
     rowThumb(item),
-    el('span', { class: 'row-name', text: item.name }),
+    el('span', { class: 'row-name', title: item.name, text: item.name }),
     el('span', { class: 'row-meta', text: item.is_dir ? '' : humanSize(item.size) }),
     el('span', { class: 'row-meta', text: item.modified ? formatDate(item.modified) : '' }),
     el('span', { class: 'row-meta', text: fileType(item.name, item.is_dir) }),
@@ -342,17 +467,20 @@ function refreshSelection() {
 
 function updateButtons() {
   const n = sel.size;
-  $('dest-sel-count').textContent = n ? `${n} sélectionné(s)` : '';
+  const one = n === 1 ? items.find((i) => sel.has(i.path)) : null;
+  setSelCount($('dest-sel-count'), one ? one.name : '', n);
   $('dest-delete').disabled = n === 0;
-  $('dest-delete').textContent = n ? `Supprimer du PC (${n})` : 'Supprimer du PC';
+  // Libellé selon le support réellement affiché à droite (SSD externe, clé USB, PC…).
+  const support = destSupport();
+  $('dest-delete').textContent = n ? `Supprimer ${support} (${n})` : `Supprimer ${support}`;
+  $('dest-title').textContent = destTitle();
+  updateEjectButton();
   // Envoi vers le téléphone : disponible seulement si un téléphone est connecté et un dossier choisi.
   $('dest-export').disabled = n === 0 || !state.phone.device;
+  $('dest-export').textContent = copyLabel(state.phone.device ? (state.phone.label || 'le téléphone') : '');
 }
 
-// Progression légère : journal au début et à la fin de chaque opération (pas de ligne par fichier).
-function progress(label, done, total) {
-  if (done === 0 || done === total) log(`${label} : ${done}/${total}`);
-}
+// Progression : barre du panneau concerné (dest pour le PC, phone pour l'envoi vers le téléphone) et journal au début et à la fin.
 
 // ---------- Presse-papiers côté destination ----------
 export function destCopy() {
@@ -364,6 +492,7 @@ export function destCut() {
 }
 
 function setClip(cut) {
+  // Presse-papiers séparé par source : la sélection de droite porte source = 'dest'.
   const paths = [...sel];
   if (!paths.length) return;
   state.clip = { rels: paths, cut, source: 'dest' };
@@ -380,7 +509,7 @@ async function destDelete() {
   const root = state.dest;
   if (!paths.length || !root) return;
   const ok = await askConfirm(
-    `Supprimer définitivement ${paths.length} élément(s) sur le PC ? Cette action est irréversible.`,
+    `Supprimer définitivement ${paths.length} élément(s) sur ${locatif(destLabel())} ? Cette action est irréversible.`,
     'Supprimer',
     true,
   );
@@ -388,18 +517,18 @@ async function destDelete() {
   let done = 0;
   let failed = 0;
   for (let i = 0; i < paths.length; i++) {
-    progress('Suppression sur le PC', i, paths.length);
+    progress(`Suppression ${destSupport()}`, i, paths.length, 'dest');
     try {
       await invoke('local_delete', { root, path: paths[i] });
       done++;
-      log(`Supprimé du PC : ${paths[i]}`, 'ok');
+      log(`Supprimé ${destSupport()} : ${paths[i]}`, 'ok');
     } catch (e) {
       failed++;
       log(`Suppression refusée ou impossible : ${errText(e)}`, 'error');
     }
   }
-  progress('Suppression sur le PC', paths.length, paths.length);
-  toast(failed ? `${done} supprimé(s), ${failed} refusé(s) ou en erreur.` : `${done} élément(s) supprimé(s).`);
+  progressEnd('dest', `${done} supprimé(s)${failed ? `, ${failed} refusé(s)` : ''}`);
+  toast(failed ? `${done} supprimé(s), ${failed} refusé(s) ou en erreur.` : `${done} élément(s) supprimé(s) ${destSupport()}.`);
   reloadDest();
 }
 
@@ -442,22 +571,22 @@ export async function sendToPhone(paths) {
   }
   const counts = { ok: 0, ignored: 0, error: 0 };
   for (let i = 0; i < paths.length; i++) {
-    progress('Envoi vers le téléphone', i, paths.length);
+    progress(`Envoi vers ${locatif(phoneLabel())}`, i, paths.length, 'dest');
     try {
       const status = await invoke('phone_send', { deviceId: device, parentId, source: paths[i] });
       if (status === 'ignoré') {
         counts.ignored++;
-        log(`Ignoré (déjà présent sur le téléphone) : ${paths[i]}`);
+        log(`Ignoré (déjà présent sur ${locatif(phoneLabel())}) : ${paths[i]}`);
       } else {
         counts.ok++;
-        log(`Envoyé vers le téléphone : ${paths[i]}`, 'ok');
+        log(`Envoyé vers ${locatif(phoneLabel())} : ${paths[i]}`, 'ok');
       }
     } catch (e) {
       counts.error++;
       log(`Envoi impossible : ${paths[i]} — ${errText(e)}`, 'error');
     }
   }
-  progress('Envoi vers le téléphone', paths.length, paths.length);
+  progressEnd('dest', `${counts.ok} envoyé(s)${counts.error ? `, ${counts.error} en erreur` : ''}`);
   toast(`Envoi : ${counts.ok} envoyé(s), ${counts.ignored} ignoré(s), ${counts.error} en erreur.`);
   // Un fichier transféré : le dossier affiché sur le téléphone est relu pour le faire apparaître.
   if (counts.ok > 0) emit('phone-refresh', null);
@@ -496,7 +625,7 @@ async function renameDest(item) {
   if (!name || !name.trim() || name.trim() === item.name) return;
   try {
     await invoke('local_rename', { root: state.dest, path: item.path, newName: name.trim() });
-    log(`Renommé sur le PC : ${item.name} → ${name.trim()}`, 'ok');
+    log(`Renommé sur ${locatif(destLabel())} : ${item.name} → ${name.trim()}`, 'ok');
     toast(`Renommé : ${name.trim()}`);
     reloadDest();
   } catch (e) {

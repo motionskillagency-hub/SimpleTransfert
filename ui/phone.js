@@ -2,20 +2,26 @@
 // vignettes visibles uniquement (phone_thumb), aperçu à la demande, sélection solo et groupe,
 // lasso, clic droit, glisser-déposer. Contrat : CONTRACT.md.
 import {
-  state, emit, on, invoke, $, el, icon, svg, log, errText, humanSize, isVideo, toast, convertSrc,
+  state, emit, on, invoke, $, el, icon, svg, log, errText, humanSize, isVideo, toast, convertSrc, locatif, phoneLabel,
 } from './core.js';
 import { checkItems, isMarked, clearMarks as clearMarksCache } from './marks.js';
 import { fileType, fmtDate } from './view.js';
-import { setWpdSupport } from './panels.js';
+import { setWpdSupport, registry, panels, unifiedSupports, supportTitle } from './panels.js';
 import { showCtxMenu, initCtxMenu } from './ctxmenu.js';
+import { setEjectState, releaseMtp, ejectSupport } from './eject.js';
+import { openLocalSource, localThumb } from './source-local.js';
 
 const POLL_MS = 3000;
+// Lecteur système : le backend refuse de toute façon l'éjection de SystemDrive ; ici on évite seulement d'afficher le bouton pour lui.
+const SYSTEM_LETTER = 'C';
+function isSystemDrive(path) { return String(path).toUpperCase().startsWith(SYSTEM_LETTER + ':'); }
 const THUMB_PARALLEL = 2;
 const ROOT = '';                 // parent_id vide = racine de l'appareil
 const IMAGE_EXT_RE = /\.(jpe?g|png|gif|webp|bmp|heic)$/i;
 const DEFAULT_LABEL = 'Téléphone';
 let rootLabel = DEFAULT_LABEL;   // libellé de la racine, selon l'appareil détecté
 let readOnlyIos = false;         // iPhone/iPad (usb_status.apple) : WPD en lecture seule, pas d'envoi vers l'appareil
+let lastDevice = null;           // dernier appareil WPD vu, pour la ligne d'état du panneau gauche
 
 // Image reconnue par le type MIME, ou à défaut par l'extension (le téléphone peut donner un type générique).
 function isImage(item) {
@@ -43,7 +49,7 @@ let lastClickId = null;          // pour distinguer simple clic et double-clic
 let lastClickAt = 0;
 
 const MESSAGES = {
-  none: 'Branchez votre téléphone en USB, déverrouillez-le, puis choisissez « Transfert de fichiers ».',
+  none: 'Branchez votre câble USB à un téléphone iOS ou Android : sur iPhone/iPad, appuyez sur « Autoriser » ; sur Android, choisissez « Transfert de fichiers » ou « Android Auto ».',
   loading: 'Lecture du dossier…',
   empty: 'Ce dossier est vide.',
   error: 'Impossible de lire le téléphone. Vérifiez qu’il est déverrouillé et en mode « Transfert de fichiers ».',
@@ -62,8 +68,54 @@ export function initPhone() {
   on('phone-refresh', () => {
     if (state.phone.device) openFolder(currentId(), currentName(), false);
   });
+  // Menu de support source : liste unifiée (volumes hors C: + téléphone). Ne change pas la copie ni #dest-drives.
+  $('phone-drives').addEventListener('change', (e) => {
+    const key = e.target.value;
+    const support = unifiedSupports().find((s) => s.key === key) || null;
+    panels.left.support = support;
+    syncSourceEject();
+    paintLeftStatus();
+    showSupportRoot();
+    emit('registry', registry);
+  });
+  on('registry', renderSourceSelect);
   $('phone-select-all').addEventListener('click', () => setSelection(visibleIds(), true));
   $('phone-select-none').addEventListener('click', clearSelection);
+  // Éjecter (téléphone) : mode release_mtp, jamais eject_drive.
+  $('phone-eject').addEventListener('click', () => {
+    // Garde : aucune éjection ni libération de session pendant un transfert en cours.
+    if (state.transferBusy) {
+      toast('Un transfert est en cours : éjection impossible pour le moment.');
+      log('Éjection refusée (côté téléphone) : un transfert est en cours.', 'error');
+      return;
+    }
+    // Routage sur le support sélectionné dans panels.left.support (jamais un autre support).
+    const sup = panels.left.support;
+    if (!sup || sup.isSystem) return;
+    if (sup.canEject) {
+      ejectSupport($('phone-eject'), {
+        path: sup.path,
+        label: sup.label || 'le support',
+        onDone: () => {
+          panels.left.support = null;
+          renderSourceSelect();
+          syncSourceEject();
+        },
+      });
+      return;
+    }
+    if (!state.phone.device) return;
+    // Canal WPD sans lettre de lecteur : aucune éjection disque Windows n'est exécutée.
+    const name = state.phone.label || 'le téléphone';
+    log(`Aucune éjection disque Windows exécutée pour ${name} (appareil WPD sans lettre de lecteur) : libération de la session côté application uniquement.`);
+    releaseMtp($('phone-eject'), {
+      name,
+      onRelease: () => {
+        clearSelection();
+        state.phone.currentId = null;
+      },
+    });
+  });
   $('phone-sort').addEventListener('change', (e) => {
     sortMode = e.target.value;
     applySort();
@@ -74,8 +126,77 @@ export function initPhone() {
   setupPhoneDrop();
   renderBreadcrumb();
   renderPhoneState('none');
+  renderSourceSelect();
   refreshUsb();
   setInterval(refreshUsb, POLL_MS);
+}
+
+// Affiche la racine du support local choisi (volume X: ou C:) dans la grille gauche, en lecture.
+// Un support WPD n'est pas géré ici : il reste sur la détection USB existante.
+function showSupportRoot() {
+  const s = panels.left.support;
+  // Support WPD (téléphone) : vide la grille locale et ouvre la racine du téléphone,
+  // exactement comme au premier branchement (openRoot -> openFolder(ROOT)).
+  if (s && s.kind === 'wpd') {
+    const device = state.phone.device;
+    if (!device) return;
+    resetView();
+    openRoot(device);
+    return;
+  }
+  if (!s || s.kind !== 'local') return;
+  if (!isLocalBrowseActive()) return;
+  const root = s.root || s.path;
+  // Efface la vue précédente (dossier WPD ou autre disque) avant de charger le nouveau support.
+  resetView();
+  crumbs.length = 0;
+  crumbs.push({ id: root, name: s.label || root });
+  openFolder(root, s.label || root, true);
+}
+
+// Remplit le menu de support source (#phone-drives) avec la liste unifiée, et garde la sélection courante.
+function renderSourceSelect() {
+  const sel = $('phone-drives');
+  if (!sel) return;
+  const supports = unifiedSupports();
+  const current = panels.left.support ? panels.left.support.key : '';
+  sel.replaceChildren(...supports.map((s) => el('option', { value: s.key, text: s.label })));
+  if (!supports.length) {
+    sel.replaceChildren(el('option', { value: '', text: 'Aucun support' }));
+    sel.disabled = true;
+    return;
+  }
+  sel.disabled = false;
+  // Support retenu : le choix courant s'il existe encore, sinon le téléphone, sinon le premier volume hors système.
+  const pick = supports.find((s) => s.key === current) || supports.find((s) => s.kind === 'wpd') || supports.find((s) => !s.isSystem) || supports[0];
+  panels.left.support = pick;
+  sel.value = pick.key;
+}
+
+// Bouton Éjecter du panneau gauche : suit le support réellement sélectionné dans panels.left.support.
+// Volume X: hors système -> ejectSupport (même flux que le panneau droit) ; WPD -> releaseMtp ; C: -> bloqué.
+function syncSourceEject() {
+  const btn = $('phone-eject');
+  const sup = panels.left.support;
+  $('phone-title').textContent = supportTitle(sup);
+  if (!sup) {
+    setEjectState(btn, 'off', 'Aucun support sélectionné');
+    btn.disabled = true;
+    return;
+  }
+  if (sup.isSystem) {
+    setEjectState(btn, 'off', `${sup.label} : lecteur système, éjection impossible`);
+    btn.disabled = true;
+    return;
+  }
+  if (sup.canEject) {
+    setEjectState(btn, 'ready', `Éjecter ${sup.label} (${sup.path.slice(0, 2)})`);
+    btn.disabled = false;
+    return;
+  }
+  // WPD sans lettre : aucune éjection Windows, la session est seulement libérée côté application.
+  setEjectState(btn, 'off', `${sup.label} : aucune éjection Windows nécessaire`);
+  btn.disabled = false;
 }
 
 // ---------- Détection USB (usb_status, toutes les 3 s, sans bloquer) ----------
@@ -91,10 +212,11 @@ async function refreshUsb() {
     const id = device ? device.device_id : null;
     if (id !== state.phone.device) {
       if (device) {
-        log(`Téléphone branché : ${device.name}`, 'ok');
+        // usb_status ne voit que les appareils WPD (MTP/PTP) : jamais un volume avec lettre.
+        log(`Appareil portable (WPD) branché : ${device.name}`, 'ok');
         openRoot(device.device_id);
       } else {
-        log('Téléphone débranché.');
+        log('Appareil portable (WPD) débranché.');
         clearPhone();
       }
     }
@@ -133,24 +255,48 @@ function applyPanelHeader(device) {
   readOnlyIos = Boolean(device && device.apple);
   // Exposé à local.js (bouton « Copier vers le téléphone ») : même garde lecture seule iOS.
   state.phone.readOnly = readOnlyIos;
-  $('phone-title').textContent = kind.label;
-  const statusEl = $('phone-status');
-  if (!device) {
-    statusEl.textContent = '';
-  } else {
-    const nodes = [document.createTextNode(device.name || '')];
-    if (readOnlyIos) {
-      // Indicateur discret : iOS n'accepte pas l'écriture WPD (copie PC -> appareil refusée).
-      nodes.push(el('span', {
-        class: 'ios-readonly',
-        title: 'iOS expose le téléphone en lecture seule : la copie depuis l’iPhone fonctionne, l’envoi vers l’iPhone non.',
-        text: ' · Lecture seule iOS',
-      }));
-    }
-    statusEl.replaceChildren(...nodes);
-  }
+  // Nom court du support, réutilisé dans les libellés des boutons (« Copier vers le téléphone », « Supprimer du téléphone »).
+  state.phone.label = kind.label.toLowerCase() === 'téléphone' ? 'téléphone' : kind.label;
+  // Bouton Supprimer du panneau gauche : désactivé en iOS (lecture seule), avec avertissement dans l'en-tête.
+  $('phone-delete').disabled = readOnlyIos || state.phone.selected.size === 0;
+  // Éjecter : vert quand un téléphone est prêt. Un téléphone MTP/WPD n'est pas un volume éjectable ;
+  // le bouton reste donc gris (désactivé) avec une explication dans l'infobulle.
+  // Infobulle avec le nom réel de l'appareil (un téléphone ne s'éjecte pas logiciellement).
+  // Mode MTP (release_mtp) : bouton vert quand un téléphone est connecté, jamais de eject_drive.
+  // Appareil WPD/MTP sans lettre de lecteur : aucune éjection Windows n'est nécessaire, bouton désactivé.
+  const ejectTitle = device
+    ? `${device.name || 'Téléphone'} : aucune éjection Windows nécessaire`
+    : 'Aucun téléphone connecté';
+  setEjectState($('phone-eject'), 'off', ejectTitle);
+  syncSourceEject();
+  lastDevice = device;
+  paintLeftStatus();
   const box = document.querySelector('#phone-panel .panel-icon');
   if (box) box.innerHTML = svg(kind.icon);
+}
+
+// Ligne d'état du panneau gauche : nom de l'appareil, ou message explicite quand le support choisi est le PC (C:).
+function paintLeftStatus() {
+  const statusEl = $('phone-status');
+  const sup = panels.left.support;
+  if (sup && sup.isSystem) {
+    statusEl.textContent = 'PC portable (C:) : lecture seule. Copie et suppression depuis ce lecteur sont refusées.';
+    return;
+  }
+  if (!lastDevice) {
+    statusEl.textContent = '';
+    return;
+  }
+  const nodes = [document.createTextNode(lastDevice.name || '')];
+  if (readOnlyIos) {
+    // Indicateur discret : iOS n'accepte pas l'écriture WPD (copie PC -> appareil refusée).
+    nodes.push(el('span', {
+      class: 'ios-readonly',
+      title: 'iOS expose le téléphone en lecture seule : la copie depuis l’iPhone fonctionne, l’envoi vers l’iPhone non.',
+      text: ' · Lecture seule iOS',
+    }));
+  }
+  statusEl.replaceChildren(...nodes);
 }
 
 // ---------- Navigation dossier par dossier ----------
@@ -169,8 +315,36 @@ function openRoot(device) {
   openFolder(ROOT, rootLabel, true);
 }
 
+// Mode local : le panneau gauche affiche un volume X:\ (hors C:), pas un appareil WPD.
+export function isLocalSourceActive() {
+  const s = panels.left && panels.left.support;
+  return Boolean(s && s.kind === 'local' && s.canEject && !isSystemDrive(s.path || s.root || ''));
+}
+
+// Navigation locale en lecture : volume X:\ hors C:, ou C:\ (lecture seule ; copie et suppression refusées ailleurs).
+function isLocalBrowseActive() {
+  const s = panels.left && panels.left.support;
+  return Boolean(s && s.kind === 'local' && (s.canEject || isSystemDrive(s.path || s.root || '')));
+}
+
 // Charge le contenu d'un seul dossier (un niveau), à la demande.
 export async function openFolder(id, name, resetCrumbs) {
+  if (isLocalBrowseActive()) {
+    // Navigation locale via source-local.js (list_dir), sans wpd_list ni crumbs WPD.
+    const s = panels.left.support;
+    const target = id && id !== ROOT ? id : (s.path || s.root);
+    const res = await openLocalSource(s.root || s.path, target);
+    if (!res.ok) {
+      renderPhoneState('error', res.error);
+      return;
+    }
+    if (!res.entries.length) {
+      renderPhoneState('empty');
+      return;
+    }
+    renderLocalEntries(s.root || s.path, res.entries);
+    return;
+  }
   const gen = ++loadGen;
   const device = state.phone.device;
   if (!device) return;
@@ -375,7 +549,7 @@ function makeTile(item) {
     el(
       'div',
       { class: 'tile-foot' },
-      el('span', { class: 'tile-name', text: item.name }),
+      el('span', { class: 'tile-name', title: item.name, text: item.name }),
       el('span', { class: 'tile-size', 'data-type': fileType(item.name, folder), text: folder ? 'Dossier' : humanSize(item.size) }),
       el('span', { class: 'tile-col', text: fileType(item.name, folder) }),
       el('span', { class: 'tile-col', text: fmtDate(item.date) }),
@@ -621,6 +795,20 @@ async function openPreview(item) {
   media.replaceChildren(el('p', { class: 'muted', text: 'Préparation de l’aperçu…' }));
   overlay.classList.remove('hidden');
   await releasePreviewVideo();
+  // Mode local : aperçu par convertSrc, sans phone_thumb ni preview_video_prepare.
+  if (item.local) {
+    if (!isImage(item) && !isVideo(item.name)) {
+      media.replaceChildren(el('p', { class: 'muted', text: 'Aperçu indisponible pour ce type de fichier.' }));
+      return;
+    }
+    const src = convertSrc(item.path);
+    if (isVideo(item.name)) {
+      media.replaceChildren(el('video', { src, controls: 'true', preload: 'metadata' }));
+    } else {
+      media.replaceChildren(el('img', { src, alt: item.name }));
+    }
+    return;
+  }
   if (isVideo(item.name) || item.mime.startsWith('video/')) {
     try {
       media.replaceChildren(el('p', { class: 'muted', text: 'Préparation de la vidéo…' }));
@@ -783,14 +971,51 @@ function initContextMenu() {
   });
 }
 
+// Rendu des tuiles d'un dossier local (mode X:\). Vignettes via local_thumb (root valide), jamais phone_thumb.
+function renderLocalEntries(root, entries) {
+  resetView();
+  renderBreadcrumb();
+  for (const e of entries) {
+    const item = {
+      id: e.path,
+      name: e.name,
+      path: e.path,
+      is_dir: e.is_dir,
+      size: e.size || 0,
+      date: typeof e.modified === 'number' ? e.modified * 1000 : null,
+      mime: '',
+      local: true,
+    };
+    addPhoneItem(item);
+    if (!item.is_dir && isImage(item)) {
+      localThumbFor(root, item);
+    }
+  }
+  $('phone-empty').classList.add('hidden');
+}
+
+// Vignette locale : local_thumb (data: URL en base64), repli sur l'icône si indisponible.
+async function localThumbFor(root, item) {
+  const url = await localThumb(root, item.path);
+  if (!url) return;
+  const tile = tiles.get(item.id);
+  const thumb = tile && tile.querySelector('.thumb');
+  if (thumb) thumb.replaceChildren(el('img', { src: url, alt: '', loading: 'lazy' }));
+}
+
 // Renommage d'un élément du téléphone (commande phone_rename). Refus ou collision affichés tels quels.
 async function renameItem(item) {
+  // Mode local : le renommage WPD n'est pas utilisé (la source locale n'est pas un appareil).
+  if (item.local || isLocalSourceActive()) {
+    toast('Renommage indisponible en mode disque : utilisez l’Explorateur.');
+    return;
+  }
   const name = window.prompt('Nouveau nom :', item.name);
   if (!name || !name.trim() || name.trim() === item.name) return;
   try {
     await invoke('phone_rename', { deviceId: state.phone.device, itemId: item.id, newName: name.trim() });
     toast(`Renommé : ${name.trim()}`);
-    log(`Renommé sur le téléphone : ${item.name} → ${name.trim()}`, 'ok');
+    log(`Renommé sur ${locatif(phoneLabel())} : ${item.name} → ${name.trim()}`, 'ok');
     emit('phone-refresh', null);
   } catch (e) {
     toast('Renommage refusé. Voir le journal.');

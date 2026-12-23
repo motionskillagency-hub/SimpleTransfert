@@ -24,6 +24,13 @@
         <span id="theme-icon" class="toggle-icon" data-icon="moon"></span>
         <span id="theme-label">Mode Nuit</span>
       </button>
+      <div class="notif-wrap">
+        <button id="notif-btn" class="btn btn-icon-only" type="button" title="Notifications" aria-label="Notifications" aria-haspopup="menu" aria-expanded="false">
+          <span data-icon="bell"></span>
+          <span id="notif-badge" class="notif-badge hidden" aria-hidden="true"></span>
+        </button>
+        <div id="notif-menu" class="menu notif-menu hidden" role="menu" aria-label="Notifications"></div>
+      </div>
       <button id="settings-btn" class="btn btn-icon-only" type="button" title="Paramètres" aria-label="Paramètres">
         <span data-icon="gear"></span>
       </button>
@@ -59,7 +66,7 @@
             <header class="panel-head">
               <span class="panel-icon" data-icon="phone"></span>
               <div class="panel-title">
-                <h1 id="phone-title">Téléphone</h1>
+                <div class="title-row"><h1 id="phone-title">Téléphone</h1><select id="phone-drives" class="select source-select" aria-label="Choisir le support source"></select><button id="phone-eject" class="eject-btn is-off" type="button" disabled>Éjecter</button></div>
                 <span id="phone-status" class="muted"></span>
               </div>
               <span id="phone-count" class="muted"></span>
@@ -100,6 +107,10 @@
 
             <footer class="panel-foot">
               <span id="phone-sel-count" class="sel-count"></span>
+              <div id="phone-progress" class="op-progress hidden" role="status" aria-live="polite" title="Cliquer pour masquer">
+                <div class="op-bar"><div class="op-fill"></div><span class="op-label"></span><span class="op-pct"></span></div>
+                <span id="phone-progress-status" class="op-status"></span>
+              </div>
               <button id="phone-export" class="btn btn-primary" type="button" disabled>Copier vers la destination</button>
               <button id="phone-delete" class="btn btn-danger" type="button" disabled>Supprimer du téléphone</button>
             </footer>
@@ -110,13 +121,12 @@
             <header class="panel-head">
               <span class="panel-icon" data-icon="folder"></span>
               <div class="panel-title">
-                <h1 id="dest-title">Destination</h1>
+                <div class="title-row"><h1 id="dest-title">Destination</h1><select id="dest-drives" class="select source-select" aria-label="Choisir un support"></select><button id="dest-eject" class="eject-btn is-off" type="button" disabled>Éjecter</button></div>
                 <span id="dest-path" class="muted path"></span>
               </div>
             </header>
 
             <div class="panel-tools">
-              <select id="dest-drives" class="select" aria-label="Choisir un support"></select>
               <button id="dest-up" class="btn btn-icon-only" type="button" title="Dossier parent" aria-label="Dossier parent">
                 <span data-icon="up"></span>
               </button>
@@ -153,17 +163,16 @@
 
             <footer class="panel-foot">
               <span id="dest-sel-count" class="sel-count"></span>
+              <div id="dest-progress" class="op-progress hidden" role="status" aria-live="polite" title="Cliquer pour masquer">
+                <div class="op-bar"><div class="op-fill"></div><span class="op-label"></span><span class="op-pct"></span></div>
+                <span id="dest-progress-status" class="op-status"></span>
+              </div>
               <button id="dest-export" class="btn btn-primary" type="button" disabled title="Envoie la sélection vers le dossier ouvert sur le téléphone">Copier vers le téléphone</button>
               <button id="dest-delete" class="btn btn-danger" type="button" disabled>Supprimer du PC</button>
             </footer>
           </section>
         </div>
 
-        <!-- Progression non bloquante -->
-        <div id="progress" class="progress hidden" role="status" aria-live="polite">
-          <span id="progress-label"></span>
-          <progress id="progress-bar" max="1" value="0"></progress>
-        </div>
       </section>
 
     </main>
@@ -240,7 +249,7 @@
           <section class="settings-page hidden" data-page="about">
             <div class="settings-card">
               <h3>SimpleTransfert</h3>
-              <p>Version installée : <strong>v0.1.1</strong></p>
+              <p>Version installée : <strong id="app-version">…</strong></p>
             </div>
             <div class="settings-card">
               <h3>Contact</h3>

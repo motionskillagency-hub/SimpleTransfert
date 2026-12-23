@@ -1,10 +1,12 @@
 // Point d'entrée : thème, barre d'action, raccourcis, journal, paramètres, initialisation des panneaux.
-import { state, on, emit, $, hydrateIcons, icon, toast, log, errText, invoke } from './core.js';
+import { state, on, emit, $, hydrateIcons, icon, toast, log, errText, invoke, setSelCount } from './core.js';
 import {
   initPhone, selectedIds, setSelection, clearSelection, selectVisible, closePreview, goBack,
 } from './phone.js';
 import { initLocal, currentDestination, selectAllDest, destCopy, destCut } from './local.js';
 import { copySelection, cutSelection, pasteToDest } from './transfer.js';
+import { progressStart, progressUpdate, progressDone, progressCancelReset } from './progress.js';
+import { deleteLabel } from './core.js';
 import { checkUpdateAtStartup } from './update.js';
 import './view.js';
 
@@ -31,12 +33,20 @@ function initTheme() {
 }
 
 // ---------- Sélection : état des boutons du panneau téléphone ----------
-on('selection', (ids) => {
-  const text = ids.length ? `${ids.length} sélectionné(s)` : '';
-  $('phone-sel-count').textContent = text;
-  $('phone-export').disabled = ids.length === 0;
-  $('phone-delete').disabled = ids.length === 0;
-  $('phone-delete').textContent = ids.length ? `Supprimer du téléphone (${ids.length})` : 'Supprimer du téléphone';
+on('selection', (sel) => {
+  // Forme commune : { side, count, ids }. Une sélection locale ne touche pas aux éléments WPD.
+  const isLocal = sel && sel.side === 'local';
+  const ids = Array.isArray(sel) ? sel : (sel && sel.ids) || [];
+  const count = isLocal ? sel.count : ids.length;
+  const one = !isLocal && ids.length === 1 ? state.phone.items.find((i) => i.id === ids[0]) : null;
+  const oneLocalName = isLocal && count === 1 ? String(ids[0]).split(/[\\/]/).pop() : '';
+  setSelCount($('phone-sel-count'), one ? one.name : oneLocalName, count);
+  $('phone-export').disabled = count === 0;
+  // Suppression et renommage WPD : désactivés en mode local, et en iOS (lecture seule).
+  $('phone-delete').disabled = count === 0 || isLocal || state.phone.readOnly;
+  $('phone-delete').textContent = deleteLabel(!isLocal && state.phone.device ? (state.phone.label || 'téléphone') : '', count);
+  // Libellé du bouton : « Copier » par défaut, « Copier vers la destination » dès qu'un dossier de destination est choisi.
+  $('phone-export').textContent = state.dest ? 'Copier vers la destination' : 'Copier';
 });
 
 function initActions() {
@@ -48,18 +58,28 @@ function initActions() {
   });
 }
 
-// ---------- Progression non bloquante ----------
-on('progress', ({ label, done, total }) => {
-  const box = $('progress');
-  if (!label) {
-    box.classList.add('hidden');
-    return;
-  }
-  box.classList.remove('hidden');
-  $('progress-label').textContent = label;
-  $('progress-bar').max = total;
-  $('progress-bar').value = done;
+// ---------- Progression : une barre par panneau, indépendante ----------
+const PANEL_BAR = { phone: 'phone-progress', dest: 'dest-progress' };
+const PANEL_STATUS = { phone: 'phone-progress-status', dest: 'dest-progress-status' };
+
+on('progress', ({ label, done, total, side }) => {
+  const key = side === 'dest' ? 'dest' : 'phone';
+  const bar = $(PANEL_BAR[key]);
+  if (!label) return;
+  // Une nouvelle opération annule la remise à zéro de la précédente.
+  if (done === 0) progressStart(bar, label, $(PANEL_STATUS[key]));
+  else progressUpdate(bar, label, total ? (done / total) * 100 : 0);
 });
+
+on('progress-end', ({ side, summary }) => {
+  const key = side === 'dest' ? 'dest' : 'phone';
+  progressDone($(PANEL_BAR[key]), 'Terminé', $(PANEL_STATUS[key]), summary);
+});
+
+// Clic sur une barre : remise à zéro immédiate.
+for (const key of Object.keys(PANEL_BAR)) {
+  $(PANEL_BAR[key]).addEventListener('click', () => progressCancelReset($(PANEL_BAR[key])));
+}
 
 // ---------- Raccourcis clavier ----------
 // Panneau actif : Ctrl+A, C et X agissent sur le panneau où l'on a cliqué en dernier.
@@ -184,6 +204,18 @@ function initAutoplay() {
   });
 }
 
+// ---------- Version affichée : lue depuis la configuration Tauri (source unique : tauri.conf.json) ----------
+function initVersion() {
+  const app = window.__TAURI__ && window.__TAURI__.app;
+  if (!app || !app.getVersion) {
+    $('app-version').textContent = 'inconnue';
+    return;
+  }
+  app.getVersion()
+    .then((v) => { $('app-version').textContent = `v${v}`; })
+    .catch(() => { $('app-version').textContent = 'inconnue'; });
+}
+
 // ---------- Ouvrir le dossier de destination dans l'Explorateur ----------
 function initOpenDest() {
   $('dest-open').addEventListener('click', async () => {
@@ -220,6 +252,7 @@ window.addEventListener('DOMContentLoaded', () => {
   initSettings();
   initOpenDest();
   initAutoplay();
+  initVersion();
   initLocal();
   initPhone();
   $('preview-close').addEventListener('click', closePreview);

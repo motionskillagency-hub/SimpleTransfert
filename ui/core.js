@@ -51,8 +51,52 @@ export function toast(text) {
 export function status(text) {
   emit('status', text);
 }
-export function progress(label, done, total) {
-  emit('progress', { label, done, total });
+export function progress(label, done, total, side = 'phone') {
+  emit('progress', { label, done, total, side });
+}
+
+// Fin d'une opération : la barre du panneau passe à « OK » avec son compteur.
+export function progressEnd(side, summary) {
+  emit('progress-end', { side, summary });
+}
+
+// ---------- Libellés des boutons selon le support (téléphone, PC, clé, SSD...) ----------
+const VOWEL_RE = /^[aeiouyâêéèëîïôûàäh]/i;
+const FEM_RE = /^(clé|cle|carte)/i;
+// Première lettre en minuscule, sauf les sigles (SSD, PC).
+function lowerFirst(s) {
+  return /^[A-Z]{2,}/.test(s) ? s : s.charAt(0).toLowerCase() + s.slice(1);
+}
+// « du téléphone », « de la Clé USB », « de l'iPhone »
+export function genitif(support) {
+  const s = lowerFirst(support);
+  if (VOWEL_RE.test(s)) return `de l'${s}`;
+  return FEM_RE.test(s) ? `de la ${s}` : `du ${s}`;
+}
+// « le téléphone », « la Clé USB », « l'iPhone »
+export function locatif(support) {
+  const s = lowerFirst(support);
+  if (VOWEL_RE.test(s)) return `l'${s}`;
+  return FEM_RE.test(s) ? `la ${s}` : `le ${s}`;
+}
+export function copyLabel(support) {
+  return support ? `Copier vers ${locatif(support)}` : 'Copier';
+}
+export function deleteLabel(support, n) {
+  return n && support ? `Supprimer ${genitif(support)} (${n})` : 'Supprimer';
+}
+
+// Nom du support actif du téléphone (« téléphone », « SSD externe »…) pour les messages du journal.
+export function phoneLabel() {
+  return state.phone.label || 'téléphone';
+}
+
+// Compteur de sélection : nom complet (ellipsé, avec infobulle) juste avant « X sélectionné(s) ».
+export function setSelCount(node, name, n) {
+  node.replaceChildren();
+  if (!n) return;
+  if (name) node.append(el('span', { class: 'sel-name', title: name, text: name }));
+  node.append(el('span', { class: 'sel-n', text: `${n} sélectionné(s)` }));
 }
 
 // ---------- Types de fichiers ----------
@@ -79,9 +123,11 @@ const SVG = {
   moon: '<path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/>',
   sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
   close: '<path d="M18 6 6 18M6 6l12 12"/>',
+  eject: '<path d="M12 5 5 15h14z"/><path d="M5 19h14"/>',
   up: '<path d="M12 19V5"/><path d="m5 12 7-7 7 7"/>',
   refresh: '<path d="M21 12a9 9 0 1 1-2.6-6.4L21 8"/><path d="M21 3v5h-5"/>',
   logs: '<path d="M8 6h13M8 12h13M8 18h13"/><path d="M3 6h.01M3 12h.01M3 18h.01"/>',
+  bell: '<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.9 1.9 0 0 0 3.4 0"/>',
   gear: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>',
 };
 
