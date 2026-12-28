@@ -5,13 +5,15 @@ import { destLabel } from './local.js';
 import { itemFor, removeItems, refreshMark } from './phone.js';
 import { checkItems, isMarked, markTransferred } from './marks.js';
 import { panels } from './panels.js';
-import { localSel } from './source-local.js';
+import { localSel, localSource } from './source-local.js';
 
 let busy = false;
+let copyActionSeq = 0;
 
 // Fichiers système verrouillés par Windows en permanence : ignorés d'avance (sinon « os error 32 »).
 const LOCKED_RE = /^(pagefile\.sys|swapfile\.sys|hiberfil\.sys|DumpStack.*|NTUSER\.DAT.*)$/i;
 const baseName = (p) => String(p || '').split(/[\\/]/).pop() || '';
+const dirOf = (p) => String(p || '').replace(/[\\/][^\\/]*$/, '');
 
 // Garde ciblée : racine C:\ et dossiers système refusés ; un sous-dossier utilisateur reste copiable.
 const SYSTEM_DIRS = /^C:\\(windows|program files|program files \(x86\)|programdata|system volume information|\$recycle\.bin|recovery|perflogs|inetpub)(\\|$)/i;
@@ -58,7 +60,8 @@ export async function transferToDest(ids) {
     return false;
   }
   // Source locale (volume X:\) : la sélection disque est dans localSel, pas dans les ids WPD.
-  if (localSourceActive()) return copyLocalItems(Array.from(localSel));
+  // La liste figée (lue dans #phone-grid au clic) est passée telle quelle, sans relire localSel.
+  if (localSourceActive()) return copyLocalItems(Array.isArray(ids) ? [...ids] : []);
   if (!ids || !ids.length) return false;
   if (!state.phone.device) {
     toast('Aucun téléphone connecté.');
@@ -156,9 +159,14 @@ async function copyLocalItems(paths) {
     toast('Un transfert est déjà en cours.');
     return false;
   }
+  // Instantané immédiat : seuls les chemins du dossier actif partent (aucune fuite inter-dossiers).
+  const activeDir = normPath(localSource.path || '');
+  const outside = paths.filter((p) => activeDir && normPath(dirOf(p)) !== activeDir);
+  if (outside.length) log(`Ignoré (hors du dossier affiché) : ${outside.join(', ')}.`, 'error');
+  paths = [...new Set(paths.filter((p) => typeof p === 'string' && p && !outside.includes(p)))];
   const locked = paths.filter((p) => LOCKED_RE.test(baseName(p)));
   paths = paths.filter((p) => !LOCKED_RE.test(baseName(p)));
-  if (locked.length) log(`Ignoré (fichier système verrouillé par Windows) : ${locked.length} élément(s).`);
+  if (locked.length) log(`Ignoré (fichier système verrouillé par Windows) : ${locked.join(', ')}.`, 'error');
   if (!paths.length) {
     toast('Sélectionnez au moins un élément à gauche (les fichiers système verrouillés sont ignorés).');
     return false;
@@ -176,26 +184,49 @@ async function copyLocalItems(paths) {
       return false;
     }
   }
+  // Journal de diagnostic : chemins exacts envoyés, dossier de destination.
+  log(`Copie locale demandée : ${paths.length} chemin(s) vers ${state.dest}`);
+  for (const p of paths) log(`  envoyé : ${p}`);
+  // Log de diagnostic juste avant copy_files : action, mode, taille de localSel, chemins, destination.
+  const actionId = ++copyActionSeq;
+  const leftNow = panels.left && panels.left.support;
+  const localBrowse = Boolean(leftNow && leftNow.kind === 'local');
+  log(`[action ${actionId}] source_kind=${leftNow ? leftNow.kind : 'aucune'} isLocalBrowseActive=${localBrowse} localSel_size=${localSel.size} paths=${paths.length} (${paths.join(' | ')}) dest_path=${state.dest}`);
   busy = true;
   emit('busy', true);
   try {
     progress(`Copie de ${paths.length} élément(s)…`, 0, paths.length, 'phone');
     const report = await invoke('copy_files', { sources: paths, dest: state.dest, onlyNew: true });
-    const copied = Number(report?.copied || 0);
-    const skipped = Number(report?.skipped || 0);
+    log(`Retour copy_files : copied=${JSON.stringify(report?.copied ?? null)} skipped=${JSON.stringify(report?.skipped ?? null)} errors=${JSON.stringify(report?.errors ?? null)}`);
+    // CopyReport renvoie des listes (copied / skipped / errors) : on compte leur longueur.
+    const copied = Array.isArray(report?.copied) ? report.copied.length : Number(report?.copied || 0);
+    const skipped = Array.isArray(report?.skipped) ? report.skipped.length : Number(report?.skipped || 0);
+    const copiedList = Array.isArray(report?.copied) ? report.copied : [];
     const errors = Array.isArray(report?.errors) ? report.errors : [];
     progressEnd('phone', `${copied} copié(s)${skipped ? `, ${skipped} ignoré(s)` : ''}${errors.length ? `, ${errors.length} en erreur` : ''}`);
+    // Journal détaillé : chaque fichier copié, puis chaque erreur, sans interrompre le lot.
+    for (const name of copiedList) log(`Copié : ${name}`, 'ok');
     for (const e of errors) {
       const text = String(e);
       const hint = /os error 32/i.test(text) ? ' (fichier verrouillé par Windows ou une autre application)' : '';
       log(`Copie locale : ${text}${hint}`, 'error');
     }
-    const summary = `Copie locale : ${copied} copié(s), ${skipped} ignoré(s), ${errors.length} en erreur.`;
+    // Trois cas distincts : copiés, déjà présents (ignorés, onlyNew), erreurs (avec chemin fautif).
+    const summary = `Copie : ${copied} copié(s), ${skipped} déjà présent(s) (ignoré(s)), ${errors.length} en erreur.`;
     toast(summary);
     log(summary, errors.length ? 'error' : 'ok');
+    const skippedList = Array.isArray(report?.skipped) ? report.skipped : [];
+    if (skipped) {
+      log(`Déjà présent(s) dans la destination, non recopié(s) : ${skippedList.join(', ')}. Pour le remplacer, supprimez l’ancien fichier de la destination puis relancez la copie.`);
+    }
+    // Diagnostic : cible exacte de la copie, pour retrouver où un fichier est arrivé.
+    log(`Cible de copie : ${state.dest}`);
+    // Rechargement explicite des deux panneaux ; la sélection de droite est resynchronisée.
     emit('dest-refresh');
+    emit('local-refresh', { source: true, dest: true });
   } catch (e) {
-    log(`Copie locale impossible : ${errText(e)}`, 'error');
+    // Diagnostic : la cible et l'erreur exacte renvoyée par le backend.
+    log(`Copie locale impossible vers ${state.dest} : ${errText(e)}`, 'error');
     toast(`Copie impossible : ${errText(e)}`);
   } finally {
     progress(null);
@@ -204,6 +235,9 @@ async function copyLocalItems(paths) {
   }
   return true;
 }
+
+// Destination locale (depuis le panneau droit) : copie vers le volume via copy_files.
+on('transfer-local-dest', (paths) => copyLocalItems(Array.isArray(paths) ? paths : []));
 
 // Enregistre les transferts réussis dans l'historique local (un seul appel par lot).
 async function recordHistory(entries) {
@@ -297,11 +331,22 @@ export async function deleteFromPhone(ids) {
   try {
     const removed = await deletePhoneItems(ids, true);
     removeItems(removed);
+    // Anti-réinjection : un élément supprimé sort aussi du presse-papiers téléphone.
+    if (state.clip && state.clip.source === 'phone' && removed.length) {
+      const gone = new Set(removed);
+      state.clip.rels = state.clip.rels.filter((id) => !gone.has(id));
+      if (!state.clip.rels.length) {
+        state.clip = null;
+        emit('clip', null);
+      }
+    }
     const text = `${removed.length} élément(s) supprimé(s) ${genitif(phoneLabel())}.`;
     toast(text);
     log(text, removed.length === ids.length ? 'ok' : 'error');
     // Fin d'opération côté téléphone : barre à 100 %, « OK · … », remise à zéro automatique.
     progressEnd('phone', `${removed.length} supprimé(s)`);
+    // Réconciliation : relecture du dossier réel (les échecs restent visibles et supprimables).
+    emit('phone-refresh');
   } finally {
     progress(null);
     busy = false;

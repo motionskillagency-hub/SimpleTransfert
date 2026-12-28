@@ -24,32 +24,32 @@
         <span id="theme-icon" class="toggle-icon" data-icon="moon"></span>
         <span id="theme-label">Mode Nuit</span>
       </button>
-      <div class="notif-wrap">
-        <button id="notif-btn" class="btn btn-icon-only" type="button" title="Notifications" aria-label="Notifications" aria-haspopup="menu" aria-expanded="false">
-          <span data-icon="bell"></span>
-          <span id="notif-badge" class="notif-badge hidden" aria-hidden="true"></span>
-        </button>
-        <div id="notif-menu" class="menu notif-menu hidden" role="menu" aria-label="Notifications"></div>
-      </div>
-      <button id="settings-btn" class="btn btn-icon-only" type="button" title="Paramètres" aria-label="Paramètres">
-        <span data-icon="gear"></span>
-      </button>
     </div>
   </header>
 
   <div class="shell">
 
-    <!-- ===== Barre latérale : navigation ===== -->
-    <aside class="sidebar">
-      <nav class="nav" aria-label="Sections">
-        <button class="nav-item active" type="button" data-view="phone">
-          <span class="nav-icon" data-icon="phone"></span><span>Transferts</span>
+    <!-- ===== Rail latéral fixe (64 px) : navigation en haut, cloche et paramètres en bas ===== -->
+    <aside class="rail" aria-label="Navigation">
+      <nav class="rail-top" aria-label="Sections">
+        <button class="rail-btn active" type="button" data-view="phone" title="Transferts" aria-label="Transferts" aria-current="page">
+          <span data-icon="transfer"></span>
+        </button>
+        <button id="logs-btn" class="rail-btn" type="button" title="Journal d’activité" aria-label="Journal d’activité">
+          <span data-icon="logs"></span>
         </button>
       </nav>
 
-      <div class="sidebar-foot">
-        <button id="logs-btn" class="btn btn-ghost-block" type="button">
-          <span class="btn-icon" data-icon="logs"></span>Journal d’activité
+      <div class="rail-foot">
+        <div class="notif-wrap">
+          <button id="notif-btn" class="rail-btn" type="button" title="Mises à jour et notifications" aria-label="Mises à jour et notifications" aria-haspopup="menu" aria-expanded="false">
+            <span data-icon="bell"></span>
+            <span id="notif-badge" class="notif-badge hidden" aria-hidden="true"></span>
+          </button>
+          <div id="notif-menu" class="menu notif-menu hidden" role="menu" aria-label="Notifications"></div>
+        </div>
+        <button id="settings-btn" class="rail-btn" type="button" title="Paramètres" aria-label="Paramètres">
+          <span data-icon="gear"></span>
         </button>
       </div>
     </aside>
@@ -310,6 +310,38 @@
 
   <!-- ===== Menu contextuel (clic droit) ===== -->
   <div id="ctx-menu" class="ctx-menu hidden" role="menu"></div>
+
+  <!-- ===== Fenêtre « Mises à jour » (ouverte par la cloche) ===== -->
+  <div id="update-window" class="overlay hidden" role="dialog" aria-modal="true" aria-labelledby="update-window-title">
+    <div class="overlay-backdrop"></div>
+    <section class="settings-sheet">
+      <div class="sheet-head">
+        <h2 id="update-window-title">Mises à jour</h2>
+        <button id="update-window-close" class="btn btn-ghost" type="button" aria-label="Fermer">
+          <span class="btn-icon" data-icon="close"></span>
+        </button>
+      </div>
+      <div class="settings-body">
+        <div class="settings-card">
+          <h3>Version installée</h3>
+          <p><strong id="uw-current">…</strong></p>
+        </div>
+        <div class="settings-card">
+          <h3>Dernière version disponible</h3>
+          <p><strong id="uw-latest">Vérification…</strong></p>
+          <p id="uw-status" class="muted"></p>
+        </div>
+        <div class="settings-card">
+          <h3>Notes de version</h3>
+          <p id="uw-notes" class="muted">Aucune note.</p>
+        </div>
+        <div class="confirm-actions">
+          <button id="uw-check" class="btn btn-secondary" type="button">Vérifier maintenant</button>
+          <button id="uw-install" class="btn btn-primary" type="button" disabled>Installer la mise à jour</button>
+        </div>
+      </div>
+    </section>
+  </div>
 
   <!-- ===== Mise à jour disponible (bloque l'application tant qu'un choix n'est pas fait) ===== -->
   <div id="update" class="overlay hidden" role="alertdialog" aria-modal="true" aria-labelledby="update-title">

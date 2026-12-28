@@ -5,6 +5,7 @@ import {
 } from './phone.js';
 import { initLocal, currentDestination, selectAllDest, destCopy, destCut } from './local.js';
 import { copySelection, cutSelection, pasteToDest } from './transfer.js';
+import { panels } from './panels.js';
 import { progressStart, progressUpdate, progressDone, progressCancelReset } from './progress.js';
 import { deleteLabel } from './core.js';
 import { checkUpdateAtStartup } from './update.js';
@@ -51,7 +52,23 @@ on('selection', (sel) => {
 
 function initActions() {
   $('phone-back').addEventListener('click', goBack);
-  $('phone-export').addEventListener('click', () => emit('transfer-dest', selectedIds()));
+  // Source disque (X:\) : la sélection est dans localSel, jamais dans les ids WPD.
+  // Instantané au clic : la sélection disque est lue au moment de l'action, jamais depuis un état précédent.
+  $('phone-export').addEventListener('click', () => {
+    const left = panels.left && panels.left.support;
+    const diskSource = Boolean(left && left.kind === 'local');
+    // Source disque : lecture directe des tuiles cochées dans #phone-grid (data-path), pas de localSel.
+    const ids = diskSource
+      ? [...document.querySelectorAll('#phone-grid .tile.selected, #phone-grid .tile[aria-checked="true"]')]
+        .map((t) => t.dataset.path)
+        .filter(Boolean)
+      : selectedIds();
+    if (diskSource && !ids.length) {
+      toast('Cochez au moins un fichier à gauche avant de copier.');
+      return;
+    }
+    emit('transfer-dest', ids);
+  });
   $('phone-delete').addEventListener('click', () => emit('delete-phone', selectedIds()));
   on('busy', (busy) => {
     document.body.classList.toggle('is-busy', busy);

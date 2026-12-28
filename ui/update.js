@@ -51,8 +51,9 @@ function addNotification(kind, title, text) {
 
 function renderBell() {
   const count = notifications.length;
-  $('notif-badge').classList.toggle('hidden', count === 0);
-  $('notif-btn').setAttribute('aria-label', count ? `Notifications (${count})` : 'Notifications');
+  // Pastille seulement quand une mise à jour est disponible (les erreurs ne la déclenchent pas).
+  $('notif-badge').classList.toggle('hidden', !pendingInfo);
+  $('notif-btn').setAttribute('aria-label', pendingInfo ? 'Mise à jour disponible' : 'Mises à jour et notifications');
   renderNotifMenu();
 }
 
@@ -93,14 +94,81 @@ function toggleNotifMenu(open) {
 }
 
 function initBell() {
+  // La cloche ouvre la fenêtre « Mises à jour » ; le menu de notifications reste accessible par le même bouton.
   $('notif-btn').addEventListener('click', (e) => {
     e.stopPropagation();
+    if (pendingInfo || notifications.length === 0) {
+      openUpdateWindow();
+      return;
+    }
     toggleNotifMenu($('notif-menu').classList.contains('hidden'));
   });
   document.addEventListener('click', (e) => {
     if (!e.target.closest('.notif-wrap')) toggleNotifMenu(false);
   });
   renderBell();
+}
+
+// ---------- Fenêtre « Mises à jour » (ouverte par la cloche du rail) ----------
+// Version installée et dernière version lues depuis le backend (check_update, source unique : tauri.conf.json
+// et l'API GitHub Releases via l'updater). Hors ligne : la fenêtre l'indique sans bloquer l'application.
+let latestInfo = null;
+
+function setUpdateWindowStatus(text) {
+  $('uw-status').textContent = text;
+}
+
+async function refreshUpdateWindow() {
+  $('uw-check').disabled = true;
+  $('uw-install').disabled = true;
+  setUpdateWindowStatus('Vérification en cours…');
+  try {
+    const info = await invoke('check_update');
+    latestInfo = info;
+    if (info) {
+      $('uw-latest').textContent = `v${info.version}`;
+      $('uw-notes').textContent = info.notes ? String(info.notes).slice(0, 600) : 'Aucune note de version.';
+      $('uw-install').disabled = installing;
+      setUpdateWindowStatus('Une mise à jour est disponible.');
+    } else {
+      $('uw-latest').textContent = 'Aucune mise à jour';
+      $('uw-notes').textContent = 'Vous utilisez la dernière version publiée.';
+      setUpdateWindowStatus('');
+    }
+  } catch (e) {
+    latestInfo = null;
+    $('uw-latest').textContent = 'Indisponible';
+    $('uw-notes').textContent = '';
+    setUpdateWindowStatus(`Vérification impossible (hors ligne ou dépôt inaccessible) : ${errText(e)}`);
+  } finally {
+    $('uw-check').disabled = false;
+  }
+}
+
+async function openUpdateWindow() {
+  toggleNotifMenu(false);
+  const app = window.__TAURI__ && window.__TAURI__.app;
+  $('uw-current').textContent = 'Lecture…';
+  if (app && app.getVersion) {
+    try { $('uw-current').textContent = `v${await app.getVersion()}`; } catch { $('uw-current').textContent = 'inconnue'; }
+  } else {
+    $('uw-current').textContent = 'inconnue';
+  }
+  $('update-window').classList.remove('hidden');
+  refreshUpdateWindow();
+}
+
+function initUpdateWindow() {
+  $('uw-check').addEventListener('click', refreshUpdateWindow);
+  $('uw-install').addEventListener('click', () => {
+    if (!latestInfo) return;
+    // Même chemin que la modale de proposition : téléchargement et installation via le plugin updater.
+    $('update-window').classList.add('hidden');
+    pendingInfo = latestInfo;
+    openProposal();
+  });
+  $('update-window-close').addEventListener('click', () => $('update-window').classList.add('hidden'));
+  $('update-window').querySelector('.overlay-backdrop').addEventListener('click', () => $('update-window').classList.add('hidden'));
 }
 
 // ---------- Modale de proposition ----------
@@ -164,5 +232,6 @@ async function silentCheck() {
 export function checkUpdateAtStartup() {
   initProposalButtons();
   initBell();
+  initUpdateWindow();
   setTimeout(silentCheck, CHECK_DELAY_MS);
 }

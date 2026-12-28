@@ -196,10 +196,14 @@ export function askChoice(text, firstLabel, secondLabel) {
     second.textContent = secondLabel;
     second.className = 'btn btn-secondary';
     second.classList.remove('hidden');
+    // Un seul « Annuler » : si le second choix est lui-même « Annuler », le bouton fixe est masqué.
+    const annulerIsSecond = secondLabel === 'Annuler';
+    cancel.classList.toggle('hidden', annulerIsSecond);
     box.classList.remove('hidden');
     const finish = (value) => {
       box.classList.add('hidden');
       second.classList.add('hidden');
+      cancel.classList.remove('hidden');
       first.onclick = null;
       second.onclick = null;
       cancel.onclick = null;

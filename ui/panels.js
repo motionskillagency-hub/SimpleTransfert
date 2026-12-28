@@ -34,13 +34,24 @@ export function allSupports() {
   return [...registry.local, ...(registry.wpd ? [registry.wpd] : [])];
 }
 
+// Normalisation pour la déduplication : trim, minuscules, sans lettre « (X:) », sans préfixe « Disque ».
+export function normName(s) {
+  return String(s || '')
+    .replace(/\s*\([A-Za-z]:\)\s*$/, '')
+    .replace(/^\s*disque\s+/i, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
 // Liste unifiée pour les menus : tous les volumes locaux (lecteur système inclus, marqué) + téléphone WPD.
 // isSystem / canEject : le lecteur système est affiché mais jamais éjectable.
+// Libellé fusionné « Nom (X:) » ; un WPD sans lettre est masqué s'il correspond à un volume local déjà listé.
 export function unifiedSupports() {
   const local = registry.local.map((d) => {
     const isSystem = /^C:/i.test(d.path || '');
     const letter = (d.path || '').slice(0, 2).toUpperCase();
-    // Libellé unique « Nom (X:) » : le nom sans lettre éventuelle, puis la lettre.
+    // Nom réel sans lettre éventuelle ; repli « Disque » seulement si le label est vide.
     const base = String(d.label || '').replace(/\s*\([A-Za-z]:\)\s*$/, '').trim() || 'Disque';
     return {
       ...d,
@@ -50,10 +61,14 @@ export function unifiedSupports() {
       canEject: !isSystem && /^[A-Za-z]:\\$/.test(d.path || ''),
     };
   });
-  // Doublon : le même périphérique exposé aussi en WPD (non routable) est masqué quand un volume local porte le même nom.
-  const names = new Set(local.filter((d) => !d.isSystem).map((d) => d.base.toLowerCase()));
-  const wpdName = String(registry.wpd ? registry.wpd.label : '').trim().toLowerCase();
-  const wpd = registry.wpd && !names.has(wpdName) ? [{ ...registry.wpd, isSystem: false, canEject: false }] : [];
+  // Doublon : WPD dont le nom normalisé correspond à un volume local (toutes lettres confondues).
+  // Le label WPD générique (« Disque … », « Téléphone ») ne sert pas de clé de comparaison.
+  const names = new Set(local.map((d) => normName(d.base)).filter(Boolean));
+  const wpdName = normName(registry.wpd ? registry.wpd.label : '');
+  const generic = !wpdName || /^(t[ée]l[ée]phone|disque)\b/.test(wpdName);
+  const wpd = registry.wpd && !(!generic && names.has(wpdName))
+    ? [{ ...registry.wpd, isSystem: false, canEject: false }]
+    : [];
   return [...local, ...wpd];
 }
 

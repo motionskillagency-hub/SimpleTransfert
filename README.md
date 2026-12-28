@@ -4,7 +4,15 @@ Utilitaire Windows natif (Tauri v2, Rust, HTML/CSS/JavaScript sans framework) po
 
 **Télécharger** : [Releases](https://github.com/motionskillagency-hub/SimpleTransfert/releases)
 
-![Aperçu de SimpleTransfert](docs/capture-accueil-v2.png)
+![Aperçu annoté de SimpleTransfert](docs/SimpleTransfert.png)
+
+## Flux Source → Destination
+
+1. **Source (gauche)** : choisissez un téléphone (WPD) ou un volume (`Nom (X:)`), naviguez, puis cochez les fichiers à copier.
+2. **Destination (droite)** : choisissez le disque ou le dossier cible.
+3. **Copier vers la destination** : l'application lit les cases réellement cochées dans la grille source (lecture DOM des tuiles `data-path`), fige cette liste, puis la transmet à la copie. Les fichiers déjà présents sont ignorés et comptés dans le journal ; les erreurs sont consignées une par une avec leur chemin.
+
+Correctif de sélection : la liste copiée provient désormais de l'état visible de la grille et non d'un ensemble interne, ce qui évite de copier un fichier d'un dossier précédent.
 
 ## Fonctionnement
 

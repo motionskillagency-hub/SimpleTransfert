@@ -3,7 +3,7 @@
 import { state, on, emit, invoke, $, el, icon, log, errText, humanSize, formatDate, toast, askConfirm, progress, progressEnd, copyLabel, genitif, locatif, phoneLabel, setSelCount } from './core.js';
 import { fileType } from './view.js';
 import { setEjectState, ejectSupport } from './eject.js';
-import { loadLocalSupports, panels, registry } from './panels.js';
+import { loadLocalSupports, panels, registry, unifiedSupports } from './panels.js';
 import { showCtxMenu, initCtxMenu } from './ctxmenu.js';
 
 let homePath = '';
@@ -89,7 +89,9 @@ async function loadDrives() {
     if (key !== drivesKey) {
       drivesKey = key;
       const keep = select.value;
-      select.replaceChildren(...drives.map((d) => el('option', { value: d.path, text: d.label })));
+      // Même libellé « Nom (X:) » que le menu gauche ; seuls les volumes locaux sont proposés ici.
+      const options = unifiedSupports().filter((s) => s.kind === 'local');
+      select.replaceChildren(...options.map((d) => el('option', { value: d.path, text: d.label })));
       select.disabled = drives.length === 0;
       if (keep && [...select.options].some((o) => o.value === keep)) select.value = keep;
     }
@@ -142,7 +144,9 @@ export function destTitle() {
   const match = registry.local
     .filter((d) => path.toUpperCase().startsWith(d.path.toUpperCase()))
     .sort((a, b) => b.path.length - a.path.length)[0];
-  return match ? match.label : 'Destination';
+  if (!match) return 'Destination';
+  const unified = unifiedSupports().find((s) => s.kind === 'local' && s.path === match.path);
+  return unified ? unified.label : match.label;
 }
 
 function destSupport() {
@@ -349,6 +353,7 @@ function renderList(list, keepSelection = false) {
     'li',
     { class: 'dest-head', 'aria-hidden': 'true' },
     el('span', { text: '' }),
+    el('span', { text: '' }),
     el('span', { text: 'Nom' }),
     el('span', { text: 'Taille' }),
     el('span', { text: 'Date' }),
@@ -360,9 +365,19 @@ function renderList(list, keepSelection = false) {
 }
 
 function makeRow(item, index) {
+  // Case carrée synchronisée avec la sélection (clic = ajout/retrait, sans effacer le reste).
+  const check = document.createElement('input');
+  check.type = 'checkbox';
+  check.className = 'row-check';
+  check.setAttribute('aria-label', `Sélectionner ${item.name}`);
+  check.addEventListener('click', (e) => {
+    e.stopPropagation();
+    toggleRow(index);
+  });
   const row = el(
     'li',
     { class: item.is_dir ? 'row row-dir' : 'row', title: item.name },
+    check,
     rowThumb(item),
     el('span', { class: 'row-name', title: item.name, text: item.name }),
     el('span', { class: 'row-meta', text: item.is_dir ? '' : humanSize(item.size) }),
@@ -411,7 +426,9 @@ function rowThumb(item) {
   if (item.is_dir) return icon('folder', 'row-icon');
   // Pas de filtre sur le nom : le backend identifie l'image d'après son en-tête (magic bytes).
   const box = el('span', { class: 'row-thumb' }, icon('image', 'row-icon'));
-  invoke('local_thumb', { root: state.dest, path: item.path })
+  // Racine = volume du fichier (X:\), pas la destination : une image d'un autre disque reste affichable.
+  const volRoot = /^[A-Za-z]:/.test(item.path) ? item.path.slice(0, 3) : state.dest;
+  invoke('local_thumb', { root: volRoot, path: item.path })
     .then((url) => {
       if (!url || !box.isConnected) return;
       const img = el('img', { src: url, alt: '', decoding: 'async' });
@@ -443,6 +460,15 @@ function clickRow(e, index) {
   refreshSelection();
 }
 
+// Case carrée : ajoute ou retire une seule ligne de la sélection.
+function toggleRow(index) {
+  const path = items[index].path;
+  if (sel.has(path)) sel.delete(path);
+  else sel.add(path);
+  anchor = index;
+  refreshSelection();
+}
+
 export function selectAllDest() {
   if (!items.length) return;
   sel = new Set(items.map((i) => i.path));
@@ -461,6 +487,8 @@ function refreshSelection() {
     const on = sel.has(items[i].path);
     row.classList.toggle('selected', on);
     row.setAttribute('aria-selected', String(on));
+    const check = row.querySelector('.row-check');
+    if (check) check.checked = on;
   });
   updateButtons();
 }
@@ -530,7 +558,31 @@ async function destDelete() {
   progressEnd('dest', `${done} supprimé(s)${failed ? `, ${failed} refusé(s)` : ''}`);
   toast(failed ? `${done} supprimé(s), ${failed} refusé(s) ou en erreur.` : `${done} élément(s) supprimé(s) ${destSupport()}.`);
   reloadDest();
+  // Le panneau gauche (dossier local) est aussi relu : un fichier supprimé à droite ne doit pas rester affiché.
+  emit('local-refresh', { source: true, dest: false });
 }
+
+// ---------- Suivi du dossier affiché : rafraîchissement hors de l'app (Explorateur Windows) ----------
+// Repli par polling ciblé : seul le dossier affiché est relu, et seulement si sa liste a changé.
+const WATCH_MS = 4000;
+let watchKey = '';
+
+async function watchDest() {
+  const path = state.dest;
+  if (!path || document.hidden || state.transferBusy) return;
+  try {
+    const list = await invoke('list_dir', { path });
+    const key = list.map((i) => `${i.path}|${i.size}|${i.modified}`).join('\n');
+    if (watchKey && key !== watchKey) reloadDest();
+    watchKey = key;
+  } catch (e) {
+    // Dossier retiré entre deux passes : le message est géré par navigate/reloadDest.
+  }
+}
+
+setInterval(watchDest, WATCH_MS);
+// Au retour dans l'application (focus), la liste est relue tout de suite.
+window.addEventListener('focus', () => reloadDest());
 
 // ---------- Envoi PC -> téléphone (dossier ouvert sur le téléphone) ----------
 // Un appel backend par fichier : statut par élément (ok, ignoré, erreur) et progression.
@@ -541,7 +593,41 @@ async function destToPhone() {
     log('Envoi refusé : iPhone/iPad en lecture seule (iOS).', 'error');
     return;
   }
+  // Le support réellement sélectionné à gauche décide : un disque reçoit une copie locale, un téléphone un envoi MTP.
+  if (panels.left && panels.left.support && panels.left.support.kind === 'local') {
+    await copyRightToLeftDisk([...sel]);
+    return;
+  }
   await sendToPhone([...sel]);
+}
+
+// Copie droite -> disque gauche : copy_files vers le dossier courant du SSD, erreurs journalisées par élément.
+async function copyRightToLeftDisk(paths) {
+  // Dossier courant du disque gauche ; à défaut, le volume actif (ex. D:\).
+  const volume = panels.left.support.path || panels.left.support.root || '';
+  const dest = state.leftPath || volume;
+  if (!paths.length) return;
+  if (!dest) {
+    toast('Choisissez d’abord un dossier sur le disque à gauche.');
+    log('Copie refusée : aucun dossier ouvert sur le disque gauche.', 'error');
+    return;
+  }
+  progress(`Copie vers ${dest}`, 0, paths.length, 'phone');
+  try {
+    const report = await invoke('copy_files', { sources: paths, dest, onlyNew: true });
+    const copied = Array.isArray(report?.copied) ? report.copied.length : 0;
+    const skipped = Array.isArray(report?.skipped) ? report.skipped.length : 0;
+    const errors = Array.isArray(report?.errors) ? report.errors : [];
+    for (const e of errors) log(`Copie vers ${dest} : ${String(e)}`, 'error');
+    log(`Copie vers ${dest} : ${copied} copié(s), ${skipped} ignoré(s), ${errors.length} en erreur.`, errors.length ? 'error' : 'ok');
+    toast(`Copie : ${copied} copié(s), ${skipped} ignoré(s), ${errors.length} en erreur.`);
+    emit('local-refresh', { source: true, dest: false });
+  } catch (e) {
+    log(`Copie impossible vers ${dest} : ${errText(e)}`, 'error');
+    toast(`Copie impossible : ${errText(e)}`);
+  } finally {
+    progressEnd('dest', `${paths.length} élément(s) traité(s)`);
+  }
 }
 
 function startDestDrag(e, index) {

@@ -9,7 +9,7 @@ import { fileType, fmtDate } from './view.js';
 import { setWpdSupport, registry, panels, unifiedSupports, supportTitle } from './panels.js';
 import { showCtxMenu, initCtxMenu } from './ctxmenu.js';
 import { setEjectState, releaseMtp, ejectSupport } from './eject.js';
-import { openLocalSource, localThumb } from './source-local.js';
+import { openLocalSource, localThumb, toggleLocal, localSel, emitSelection } from './source-local.js';
 
 const POLL_MS = 3000;
 // Lecteur système : le backend refuse de toute façon l'éjection de SystemDrive ; ici on évite seulement d'afficher le bouton pour lui.
@@ -25,7 +25,9 @@ let lastDevice = null;           // dernier appareil WPD vu, pour la ligne d'ét
 
 // Image reconnue par le type MIME, ou à défaut par l'extension (le téléphone peut donner un type générique).
 function isImage(item) {
-  return item.mime.startsWith('image/') || IMAGE_EXT_RE.test(item.name);
+  // Repli sur l'extension du nom ou du chemin quand le type MIME est absent (entrées locales).
+  if (item.mime && item.mime.startsWith('image/')) return true;
+  return IMAGE_EXT_RE.test(item.name || '') || IMAGE_EXT_RE.test(item.path || '');
 }
 
 // Type MIME utilisable dans une URL de données : un type image, sinon jpeg (le contenu est une image).
@@ -65,8 +67,9 @@ export function initPhone() {
     if (shown.length) checkItems(shown).then(() => shown.forEach(refreshMark));
   });
   // Après un envoi PC -> téléphone : le dossier affiché est relu (le fichier transféré apparaît).
+  // En mode disque (panneau gauche local), ce rechargement ne doit pas vider la sélection disque.
   on('phone-refresh', () => {
-    if (state.phone.device) openFolder(currentId(), currentName(), false);
+    if (state.phone.device && !isLocalBrowseActive()) openFolder(currentId(), currentName(), false);
   });
   // Menu de support source : liste unifiée (volumes hors C: + téléphone). Ne change pas la copie ni #dest-drives.
   $('phone-drives').addEventListener('change', (e) => {
@@ -138,6 +141,8 @@ function showSupportRoot() {
   // Support WPD (téléphone) : vide la grille locale et ouvre la racine du téléphone,
   // exactement comme au premier branchement (openRoot -> openFolder(ROOT)).
   if (s && s.kind === 'wpd') {
+    // Quitte le mode disque : la sélection disque n'appartient plus au panneau gauche.
+    localSel.clear();
     const device = state.phone.device;
     if (!device) return;
     resetView();
@@ -148,6 +153,7 @@ function showSupportRoot() {
   if (!isLocalBrowseActive()) return;
   const root = s.root || s.path;
   // Efface la vue précédente (dossier WPD ou autre disque) avant de charger le nouveau support.
+  localSel.clear();
   resetView();
   crumbs.length = 0;
   crumbs.push({ id: root, name: s.label || root });
@@ -431,7 +437,9 @@ function resetView() {
   observer.disconnect();
   $('phone-grid').replaceChildren();
   $('phone-count').textContent = '';
-  emit('selection', []);
+  // Émet la sélection du panneau réellement affiché : un disque ne doit pas être remis à zéro par une vue WPD vide.
+  if (isLocalBrowseActive()) emitSelection();
+  else emit('selection', []);
 }
 
 function clearPhone() {
@@ -568,6 +576,8 @@ function makeTile(item) {
     ...children,
   );
   tile.dataset.id = item.id;
+  // Tuile locale : chemin réel posé sur la tuile, lu au clic « Copier » (source de vérité = le DOM).
+  if (item.local) tile.dataset.path = item.path;
 
   // Clic : sélectionne (Ctrl / Maj pour la sélection multiple). Double-clic ou Entrée : ouvre le dossier.
   tile.addEventListener('click', (e) => onTileClick(e, item));
@@ -606,6 +616,20 @@ function makeTile(item) {
 
 function onTileClick(e, item) {
   if (e.target.closest('.tile-eye')) return;
+  // Tuile locale (volume X:\) : sélection propre à la source locale, sans passer par la sélection WPD.
+  if (item.local) {
+    if (item.is_dir) return; // dossiers locaux : ouverture par double-clic uniquement
+    toggleLocal(item.path);
+    const tile = tiles.get(item.id);
+    if (tile) {
+      const on = localSel.has(item.path);
+      tile.classList.toggle('selected', on);
+      tile.setAttribute('aria-checked', String(on));
+      const cb = tile.querySelector('.tile-check');
+      if (cb) cb.checked = on;
+    }
+    return;
+  }
   const now = Date.now();
   // Deux clics rapides sur le même dossier : l'ouverture est gérée par dblclick.
   if (item.is_dir && lastClickId === item.id && now - lastClickAt < 400) {
@@ -801,12 +825,21 @@ async function openPreview(item) {
       media.replaceChildren(el('p', { class: 'muted', text: 'Aperçu indisponible pour ce type de fichier.' }));
       return;
     }
-    const src = convertSrc(item.path);
     if (isVideo(item.name)) {
+      const src = convertSrc(item.path);
       media.replaceChildren(el('video', { src, controls: 'true', preload: 'metadata' }));
-    } else {
-      media.replaceChildren(el('img', { src, alt: item.name }));
+      return;
     }
+    // Image locale : même méthode que les miniatures (base64 via local_thumb, racine = volume).
+    // Évite le protocole d'assets (asset.localhost), que la webview peut bloquer sur D:.
+    const root = (item.path.match(/^[A-Za-z]:\\/) || [''])[0] || item.path;
+    const dataUrl = await invoke('local_thumb', { root, path: item.path }).catch(() => null);
+    if (gen !== loadGen || overlay.classList.contains('hidden')) return;
+    if (!dataUrl) {
+      media.replaceChildren(el('p', { class: 'muted', text: 'Aperçu indisponible : fichier illisible ou trop volumineux (25 Mo max).' }));
+      return;
+    }
+    media.replaceChildren(el('img', { src: dataUrl, alt: item.name }));
     return;
   }
   if (isVideo(item.name) || item.mime.startsWith('video/')) {
@@ -974,6 +1007,10 @@ function initContextMenu() {
 // Rendu des tuiles d'un dossier local (mode X:\). Vignettes via local_thumb (root valide), jamais phone_thumb.
 function renderLocalEntries(root, entries) {
   resetView();
+  // Sélection locale resynchronisée avec le dossier affiché : un chemin d'un autre dossier ne reste pas coché.
+  // Changement de dossier : la sélection disque repart à zéro avant le rendu.
+  localSel.clear();
+  emitSelection();
   renderBreadcrumb();
   for (const e of entries) {
     const item = {
@@ -996,7 +1033,9 @@ function renderLocalEntries(root, entries) {
 
 // Vignette locale : local_thumb (data: URL en base64), repli sur l'icône si indisponible.
 async function localThumbFor(root, item) {
-  const url = await localThumb(root, item.path);
+  // La racine doit contenir le fichier : on prend le volume (X:\) plutôt que le dossier affiché.
+  const volRoot = /^[A-Za-z]:/.test(item.path) ? item.path.slice(0, 3) : root;
+  const url = await localThumb(volRoot, item.path);
   if (!url) return;
   const tile = tiles.get(item.id);
   const thumb = tile && tile.querySelector('.thumb');
