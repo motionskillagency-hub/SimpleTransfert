@@ -26,7 +26,7 @@
         "enable": true,
         "scope": ["$HOME/**", "$PICTURE/**", "$DOCUMENT/**", "$DOWNLOAD/**", "D:/**", "$TEMP/simple-transfert-thumbs/**", "$TEMP/simple-transfert-preview/**"]
       },
-      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: http://asset.localhost asset: https://asset.localhost; media-src 'self' blob: http://asset.localhost asset: https://asset.localhost; font-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost https://github.com https://objects.githubusercontent.com"
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: http://asset.localhost asset: https://asset.localhost; media-src 'self' blob: http://asset.localhost asset: https://asset.localhost; font-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost https://github.com https://api.github.com https://objects.githubusercontent.com"
     }
   },
   "plugins": {

@@ -4,8 +4,11 @@ import { $, invoke, errText, log } from './core.js';
 
 const { listen } = window.__TAURI__ ? window.__TAURI__.event : { listen: null };
 
-// Délai avant la vérification silencieuse, pour ne pas gêner le premier affichage.
-const CHECK_DELAY_MS = 5000;
+// Vérification au démarrage : non bloquante, 1,5 s après l'ouverture.
+const CHECK_DELAY_MS = 1500;
+const REPO_API = 'https://api.github.com/repos/motionskillagency-hub/SimpleTransfert/releases/latest';
+const SKIP_KEY = 'st-update-skip';
+const TRANSFER_BUSY_MSG = 'Un transfert est en cours : téléchargez la mise à jour après sa fin.';
 
 // Notifications de mise à jour, en mémoire (perdues au redémarrage de l'application).
 const notifications = [];
@@ -123,17 +126,19 @@ async function refreshUpdateWindow() {
   $('uw-install').disabled = true;
   setUpdateWindowStatus('Vérification en cours…');
   try {
-    const info = await invoke('check_update');
-    latestInfo = info;
-    if (info) {
-      $('uw-latest').textContent = `v${info.version}`;
-      $('uw-notes').textContent = info.notes ? String(info.notes).slice(0, 600) : 'Aucune note de version.';
-      $('uw-install').disabled = installing;
-      setUpdateWindowStatus('Une mise à jour est disponible.');
-    } else {
-      $('uw-latest').textContent = 'Aucune mise à jour';
+    // Clic manuel : ici seulement, les erreurs sont affichées.
+    const r = await findUpdate({ manual: true });
+    if (r.upToDate) {
+      latestInfo = null;
+      $('uw-latest').textContent = `v${r.latest.version}`;
       $('uw-notes').textContent = 'Vous utilisez la dernière version publiée.';
       setUpdateWindowStatus('');
+    } else {
+      latestInfo = { version: r.latest.version, current: r.current, url: r.latest.url, notes: r.latest.notes };
+      $('uw-latest').textContent = `v${r.latest.version}`;
+      $('uw-notes').textContent = r.latest.notes ? String(r.latest.notes).slice(0, 600) : 'Aucune note de version.';
+      $('uw-install').disabled = false;
+      setUpdateWindowStatus('Une mise à jour est disponible.');
     }
   } catch (e) {
     latestInfo = null;
@@ -162,7 +167,7 @@ function initUpdateWindow() {
   $('uw-check').addEventListener('click', refreshUpdateWindow);
   $('uw-install').addEventListener('click', () => {
     if (!latestInfo) return;
-    // Même chemin que la modale de proposition : téléchargement et installation via le plugin updater.
+    // Même chemin que la modale de proposition : téléchargement par le navigateur, bloqué pendant un transfert.
     $('update-window').classList.add('hidden');
     pendingInfo = latestInfo;
     openProposal();
@@ -197,33 +202,108 @@ async function install() {
   }
 }
 
+// Télécharger : ouvre l'asset (.exe / .msi) ou la page de la release. Bloqué si un transfert est actif.
+async function download() {
+  if (!pendingInfo) return;
+  if (document.body.classList.contains('is-busy')) {
+    toast(TRANSFER_BUSY_MSG);
+    log(TRANSFER_BUSY_MSG, 'error');
+    return;
+  }
+  try {
+    await openDownload(pendingInfo.url);
+    log(`Téléchargement de la version ${pendingInfo.version} ouvert dans le navigateur.`);
+    show(false);
+  } catch (e) {
+    log(`Ouverture du téléchargement impossible : ${errText(e)}`, 'error');
+  }
+}
+
 function initProposalButtons() {
   listenProgress();
-  $('update-yes').addEventListener('click', install);
-  $('update-no').addEventListener('click', () => {
-    show(false);
-    log('Mise à jour refusée pour cette session.');
-  });
+  $('update-yes').addEventListener('click', download);
   $('update-later').addEventListener('click', () => {
     show(false);
-    log('Mise à jour reportée au prochain lancement.');
+    log('Mise à jour reportée.');
+  });
+  $('update-skip').addEventListener('click', () => {
+    if (pendingInfo) localStorage.setItem(SKIP_KEY, pendingInfo.version);
+    show(false);
+    log(`Version ${pendingInfo ? pendingInfo.version : ''} ignorée.`);
   });
 }
 
-// Vérification silencieuse : aucune popup ni erreur visible en cas d'échec (réseau, manifeste absent, clé absente).
+// ---------- Vérification via l'API publique GitHub Releases (sans clé, sans latest.json) ----------
+// Compare la version installée à tag_name. Renvoie null si rien de nouveau ou si la version est ignorée.
+function parseVersion(v) {
+  return String(v || '').replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
+}
+function isNewer(remote, local) {
+  const a = parseVersion(remote);
+  const b = parseVersion(local);
+  for (let i = 0; i < Math.max(a.length, b.length); i++) {
+    const x = a[i] || 0;
+    const y = b[i] || 0;
+    if (x !== y) return x > y;
+  }
+  return false;
+}
+
+async function fetchLatestRelease() {
+  const res = await fetch(REPO_API, { headers: { Accept: 'application/vnd.github+json' } });
+  if (!res.ok) throw new Error(`GitHub répond ${res.status}`);
+  const data = await res.json();
+  const version = String(data.tag_name || '').replace(/^v/i, '');
+  // Asset d'installation : .exe (NSIS) ou .msi, sinon la page de la release.
+  const asset = (data.assets || []).find((a) => /\.(exe|msi)$/i.test(a.name || ''));
+  return {
+    version,
+    notes: data.body || '',
+    url: asset ? asset.browser_download_url : data.html_url,
+    page: data.html_url,
+  };
+}
+
+async function currentVersion() {
+  const app = window.__TAURI__ && window.__TAURI__.app;
+  if (app && app.getVersion) {
+    try { return await app.getVersion(); } catch { /* repli ci-dessous */ }
+  }
+  return '0.0.0';
+}
+
+// Renvoie { version, notes, url, page, current } si une version plus récente est proposable, sinon null.
+async function findUpdate({ manual }) {
+  const current = await currentVersion();
+  const latest = await fetchLatestRelease();
+  if (!isNewer(latest.version, current)) return { upToDate: true, current, latest };
+  if (!manual && localStorage.getItem(SKIP_KEY) === latest.version) return { skipped: true, current, latest };
+  return { current, latest };
+}
+
+// Ouvre le fichier d'installation (ou la page de la release) dans le navigateur par défaut.
+function openDownload(url) {
+  const opener = window.__TAURI__ && window.__TAURI__.opener;
+  if (opener && opener.openUrl) return opener.openUrl(url);
+  window.open(url, '_blank', 'noopener');
+  return Promise.resolve();
+}
+
+// Vérification silencieuse au démarrage : toute erreur est ignorée (hors ligne, API indisponible).
 async function silentCheck() {
   try {
-    const info = await invoke('check_update');
-    if (!info) {
-      log('Application à jour.');
+    const r = await findUpdate({ manual: false });
+    if (r.upToDate || r.skipped) {
+      log(r.upToDate ? 'Application à jour.' : `Version ${r.latest.version} ignorée.`);
       return;
     }
+    const info = { version: r.latest.version, current: r.current, url: r.latest.url, notes: r.latest.notes };
     pendingInfo = info;
-    addNotification('update', `Mise à jour ${info.version} disponible`, `Installée : ${info.current}. Cliquer pour l’installer.`);
+    addNotification('update', `Mise à jour ${info.version} disponible`, `Installée : ${info.current}. Cliquer pour la proposer.`);
     log(`Mise à jour disponible : ${info.version}.`);
     openProposal();
   } catch (e) {
-    // Rien d'affiché : l'application reste utilisable et le détail part dans la console.
+    // Silence total : l'erreur n'apparaît que sur clic manuel dans la cloche.
     console.info('Vérification des mises à jour ignorée :', errText(e));
   }
 }

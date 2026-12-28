@@ -328,6 +328,11 @@ body.is-busy { cursor: progress; }
   background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: 0 12px 40px rgba(15, 23, 42, 0.25);
 }
 .settings-body { flex: 1; min-height: 0; display: flex; }
+/* Fenêtre « Mises à jour » : blocs empilés en colonne, pleine largeur */
+.update-body { flex: 1; min-height: 0; overflow: auto; padding: 18px; display: flex; flex-direction: column; gap: 14px; }
+.update-body .settings-card { align-items: stretch; }
+.update-body .confirm-actions { margin-top: 4px; }
+.skip-row { font-size: 13px; color: var(--muted); display: flex; align-items: center; gap: 6px; }
 .settings-tabs { width: 220px; flex: 0 0 220px; display: flex; flex-direction: column; gap: 6px; padding: 14px; border-right: 1px solid var(--border); background: var(--bg-2); }
 .settings-tab { text-align: left; padding: 10px 12px; border-radius: 10px; border: 1px solid transparent; background: none; cursor: pointer; }
 .settings-tab:hover { background: var(--card); }
